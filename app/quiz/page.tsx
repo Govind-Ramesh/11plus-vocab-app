@@ -49,6 +49,61 @@ function levenshteinDistance(a: string, b: string): number {
   return dp[a.length][b.length];
 }
 
+// Generates fun, kid-friendly encouragement based on score percentage
+function getMotivationalResult(score: number, answered: number) {
+  if (answered === 0) {
+    return {
+      badge: "🌱",
+      stars: 0,
+      title: "Ready When You Are!",
+      message:
+        "You stopped before answering any words. Close this card whenever you're ready to jump in!",
+      bannerClass: "from-slate-500 to-slate-600",
+    };
+  }
+
+  const pct = Math.round((score / answered) * 100);
+
+  if (pct === 100) {
+    return {
+      badge: "🏆",
+      stars: 5,
+      title: "11+ Vocabulary Legend!",
+      message:
+        "Unstoppable! Every single spelling and synonym was spot on. Future grammar school champion in the making!",
+      bannerClass: "from-amber-400 via-orange-500 to-pink-500",
+    };
+  }
+  if (pct >= 80) {
+    return {
+      badge: "🌟",
+      stars: 4,
+      title: "Superstar Effort!",
+      message:
+        "Amazing work! Your 11+ word power is seriously strong—just a tiny step away from perfection!",
+      bannerClass: "from-indigo-500 via-purple-500 to-pink-500",
+    };
+  }
+  if (pct >= 50) {
+    return {
+      badge: "🚀",
+      stars: 3,
+      title: "Great Progress!",
+      message:
+        "You're building real momentum! Every tricky word you practise today makes exam day much easier.",
+      bannerClass: "from-sky-500 to-indigo-600",
+    };
+  }
+  return {
+    badge: "💪",
+    stars: 2,
+    title: "Awesome Brain Workout!",
+    message:
+      "11+ words are meant to be tough—that's how your brain grows! Take another spin and watch your score climb.",
+    bannerClass: "from-emerald-500 to-teal-600",
+  };
+}
+
 // Highlights the target word inside the kid-friendly sentence
 function HighlightedSentence({
   sentence,
@@ -93,6 +148,7 @@ export default function QuizPage() {
   const [nearMissSpelling, setNearMissSpelling] = useState(false);
 
   const [score, setScore] = useState(0);
+  const [answeredCount, setAnsweredCount] = useState(0);
   const [quizFinished, setQuizFinished] = useState(false);
   const [generatedImageUrl, setGeneratedImageUrl] = useState<string | null>(null);
 
@@ -106,7 +162,6 @@ export default function QuizPage() {
     utterance.lang = "en-GB";
     utterance.rate = rate;
 
-    // Prefer a British English voice when available
     const voices = window.speechSynthesis.getVoices();
     const ukVoice =
       voices.find((v) => v.lang === "en-GB" && v.localService) ||
@@ -147,6 +202,7 @@ export default function QuizPage() {
       setDeck(rows);
       setCurrentIndex(0);
       setScore(0);
+      setAnsweredCount(0);
       setQuizFinished(false);
       resetQuestionState();
 
@@ -198,6 +254,7 @@ export default function QuizPage() {
     setNearMissSpelling(isClose);
     setSynonymCorrect(isSynRight);
     setSubmitted(true);
+    setAnsweredCount((prev) => prev + 1);
 
     if (isWordRight && isSynRight) {
       setScore((prev) => prev + 1);
@@ -238,8 +295,30 @@ export default function QuizPage() {
     } else {
       setCurrentIndex(nextIdx);
       resetQuestionState();
-      // Automatically pronounce the next word on button click
       speakWord(deck[nextIdx].word);
+    }
+  }
+
+  // Allows the child to end the quiz early and see their score so far
+  function handleStopQuiz() {
+    if (typeof window !== "undefined" && "speechSynthesis" in window) {
+      window.speechSynthesis.cancel();
+    }
+    setQuizFinished(true);
+  }
+
+  // Closes the scorecard, resets score to 0, reshuffles, and returns to quiz screen
+  function handleCloseScoreCard() {
+    const reshuffled = shuffleArray(deck);
+    setDeck(reshuffled);
+    setCurrentIndex(0);
+    setScore(0);
+    setAnsweredCount(0);
+    setQuizFinished(false);
+    resetQuestionState();
+
+    if (reshuffled.length > 0) {
+      speakWord(reshuffled[0].word);
     }
   }
 
@@ -280,37 +359,104 @@ export default function QuizPage() {
     );
   }
 
+  // Fun & Motivational Final Score Card
   if (quizFinished) {
-    const percentage = Math.round((score / deck.length) * 100);
+    const percentage =
+      answeredCount > 0 ? Math.round((score / answeredCount) * 100) : 0;
+    const result = getMotivationalResult(score, answeredCount);
+    const completedAll = answeredCount >= deck.length;
+
     return (
       <main className="mx-auto max-w-2xl p-4 sm:p-8">
-        <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center shadow-sm">
-          <p className="text-xs font-bold uppercase tracking-wider text-indigo-600">
-            Round Complete
-          </p>
-          <h1 className="mt-2 text-3xl font-extrabold text-slate-900">
-            You scored {score} out of {deck.length} ({percentage}%)
-          </h1>
-          <p className="mt-2 text-sm text-slate-600">
-            {percentage >= 80
-              ? "Brilliant work! You nailed both the spellings and synonyms."
-              : "Great practice! Shuffle the deck to try the tricky ones again."}
-          </p>
+        <div className="relative overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-lg">
+          {/* Top-right Close (X) Button */}
+          <button
+            type="button"
+            onClick={handleCloseScoreCard}
+            aria-label="Close score card and reset quiz"
+            title="Close & Start New Quiz"
+            className="absolute right-4 top-4 z-10 flex h-9 w-9 items-center justify-center rounded-full bg-white/25 text-lg font-bold text-white backdrop-blur-sm transition hover:bg-white/40"
+          >
+            ✕
+          </button>
 
-          <div className="mt-6 flex flex-col justify-center gap-3 sm:flex-row">
-            <button
-              type="button"
-              onClick={loadWords}
-              className="rounded-xl bg-indigo-600 px-6 py-3 text-sm font-semibold text-white shadow-sm hover:bg-indigo-700"
-            >
-              Shuffle &amp; Play Again
-            </button>
-            <Link
-              href="/upload"
-              className="rounded-xl border border-slate-300 bg-white px-6 py-3 text-sm font-semibold text-slate-700 hover:bg-slate-50"
-            >
-              Add More Words
-            </Link>
+          {/* Celebratory Gradient Header */}
+          <div
+            className={`bg-gradient-to-r ${result.bannerClass} px-6 py-8 text-center text-white`}
+          >
+            <div className="mx-auto flex h-20 w-20 items-center justify-center rounded-full bg-white/20 text-5xl shadow-inner backdrop-blur-sm">
+              {result.badge}
+            </div>
+            <p className="mt-3 text-xs font-extrabold uppercase tracking-widest text-white/90">
+              {completedAll ? "All Questions Completed!" : "Quiz Stopped Early"}
+            </p>
+            <h1 className="mt-1 text-3xl font-extrabold tracking-tight sm:text-4xl">
+              {result.title}
+            </h1>
+          </div>
+
+          {/* Score & Stars Breakdown */}
+          <div className="p-6 text-center sm:p-8">
+            {/* 5-Star Visual Rating */}
+            {answeredCount > 0 && (
+              <div
+                className="mb-4 flex justify-center gap-1.5 text-3xl"
+                aria-label={`${result.stars} out of 5 stars`}
+              >
+                {[1, 2, 3, 4, 5].map((starNum) => (
+                  <span
+                    key={starNum}
+                    className={
+                      starNum <= result.stars ? "text-amber-400" : "text-slate-200"
+                    }
+                  >
+                    ★
+                  </span>
+                ))}
+              </div>
+            )}
+
+            {/* Big Score Pill */}
+            <div className="mx-auto inline-flex flex-col items-center rounded-2xl border-2 border-indigo-100 bg-indigo-50/70 px-8 py-4">
+              <span className="text-xs font-bold uppercase tracking-wider text-indigo-600">
+                Your Final Score
+              </span>
+              <div className="mt-1 flex items-baseline gap-2">
+                <span className="text-4xl font-black text-slate-900">
+                  {score} / {answeredCount}
+                </span>
+                {answeredCount > 0 && (
+                  <span className="rounded-full bg-indigo-600 px-2.5 py-0.5 text-sm font-bold text-white">
+                    {percentage}%
+                  </span>
+                )}
+              </div>
+              <span className="mt-1 text-xs text-slate-500">
+                Answered {answeredCount} of {deck.length} available words
+              </span>
+            </div>
+
+            <p className="mx-auto mt-5 max-w-md text-base leading-relaxed text-slate-700">
+              {result.message}
+            </p>
+
+            {/* Close & Reset Button */}
+            <div className="mt-7 flex flex-col justify-center gap-3 sm:flex-row">
+              <button
+                type="button"
+                onClick={handleCloseScoreCard}
+                autoFocus
+                className="rounded-xl bg-indigo-600 px-7 py-3.5 text-base font-bold text-white shadow-sm transition hover:bg-indigo-700"
+              >
+                Close &amp; Start Fresh Quiz
+              </button>
+              <Link
+                href="/upload"
+                className="rounded-xl border border-slate-300 bg-white px-6 py-3.5 text-base font-semibold text-slate-700 transition hover:bg-slate-50"
+              >
+                Add More Words
+              </Link>
+            </div>
           </div>
         </div>
       </main>
@@ -321,14 +467,26 @@ export default function QuizPage() {
 
   return (
     <main className="mx-auto max-w-2xl p-4 sm:p-8">
-      {/* Progress & Score Header */}
-      <div className="mb-4 flex items-center justify-between text-sm font-semibold text-slate-600">
+      {/* Progress, Score & Stop Test Header */}
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-2 text-sm font-semibold text-slate-600">
         <span>
           Word {currentIndex + 1} of {deck.length}
         </span>
-        <span className="rounded-full bg-indigo-50 px-3 py-1 text-indigo-700">
-          Score: {score}
-        </span>
+
+        <div className="flex items-center gap-2">
+          <span className="rounded-full bg-indigo-50 px-3 py-1 text-indigo-700">
+            Score: {score} / {answeredCount}
+          </span>
+
+          <button
+            type="button"
+            onClick={handleStopQuiz}
+            className="rounded-full border border-rose-200 bg-rose-50 px-3 py-1 text-xs font-bold text-rose-700 transition hover:bg-rose-100"
+            title="Stop the quiz now and view your score"
+          >
+            ⏹ Stop &amp; See Score
+          </button>
+        </div>
       </div>
 
       {/* Progress Bar */}
@@ -345,7 +503,7 @@ export default function QuizPage() {
           11+ Audio Spelling &amp; Synonym Challenge
         </p>
 
-        {/* Center Listen Controls (Replaces the visible word) */}
+        {/* Center Listen Controls */}
         <div className="mt-5 flex flex-col items-center justify-center">
           <div className="flex flex-wrap items-center justify-center gap-3">
             <button
