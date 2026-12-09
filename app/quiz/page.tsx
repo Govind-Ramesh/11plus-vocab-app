@@ -1,0 +1,524 @@
+"use client";
+
+import { useEffect, useState, useRef, useCallback } from "react";
+import { createClient } from "@supabase/supabase-js";
+import Link from "next/link";
+
+const supabase = createClient(
+  process.env.NEXT_PUBLIC_SUPABASE_URL!,
+  process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
+);
+
+interface VocabRow {
+  id: string;
+  word: string;
+  synonyms: string[];
+  kid_sentence: string;
+  image_prompt: string | null;
+  image_url: string | null;
+}
+
+// Fisher-Yates shuffle for randomized quiz order without repeats
+function shuffleArray<T>(items: T[]): T[] {
+  const copy = [...items];
+  for (let i = copy.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [copy[i], copy[j]] = [copy[j], copy[i]];
+  }
+  return copy;
+}
+
+// Calculates edit distance to give a gentle hint on near-miss spellings
+function levenshteinDistance(a: string, b: string): number {
+  const dp: number[][] = Array.from({ length: a.length + 1 }, () =>
+    Array(b.length + 1).fill(0)
+  );
+  for (let i = 0; i <= a.length; i++) dp[i][0] = i;
+  for (let j = 0; j <= b.length; j++) dp[0][j] = j;
+
+  for (let i = 1; i <= a.length; i++) {
+    for (let j = 1; j <= b.length; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      dp[i][j] = Math.min(
+        dp[i - 1][j] + 1,
+        dp[i][j - 1] + 1,
+        dp[i - 1][j - 1] + cost
+      );
+    }
+  }
+  return dp[a.length][b.length];
+}
+
+// Highlights the target word inside the kid-friendly sentence
+function HighlightedSentence({
+  sentence,
+  targetWord,
+}: {
+  sentence: string;
+  targetWord: string;
+}) {
+  const escaped = targetWord.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const parts = sentence.split(new RegExp(`(${escaped}\\w*)`, "gi"));
+
+  return (
+    <p className="text-lg leading-relaxed text-slate-800">
+      {parts.map((part, idx) =>
+        part.toLowerCase().startsWith(targetWord.toLowerCase()) ? (
+          <mark
+            key={idx}
+            className="rounded bg-amber-200/80 px-1.5 py-0.5 font-bold text-slate-900"
+          >
+            {part}
+          </mark>
+        ) : (
+          <span key={idx}>{part}</span>
+        )
+      )}
+    </p>
+  );
+}
+
+export default function QuizPage() {
+  const [deck, setDeck] = useState<VocabRow[]>([]);
+  const [currentIndex, setCurrentIndex] = useState(0);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [isSpeaking, setIsSpeaking] = useState(false);
+
+  const [typedWord, setTypedWord] = useState("");
+  const [typedSynonym, setTypedSynonym] = useState("");
+  const [submitted, setSubmitted] = useState(false);
+  const [wordCorrect, setWordCorrect] = useState(false);
+  const [synonymCorrect, setSynonymCorrect] = useState(false);
+  const [nearMissSpelling, setNearMissSpelling] = useState(false);
+
+  const [score, setScore] = useState(0);
+  const [quizFinished, setQuizFinished] = useState(false);
+  const [generatedImageUrl, setGeneratedImageUrl] = useState<string | null>(null);
+
+  const wordInputRef = useRef<HTMLInputElement>(null);
+
+  const speakWord = useCallback((text: string, rate = 0.9) => {
+    if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
+
+    window.speechSynthesis.cancel();
+    const utterance = new SpeechSynthesisUtterance(text);
+    utterance.lang = "en-GB";
+    utterance.rate = rate;
+
+    // Prefer a British English voice when available
+    const voices = window.speechSynthesis.getVoices();
+    const ukVoice =
+      voices.find((v) => v.lang === "en-GB" && v.localService) ||
+      voices.find((v) => v.lang.startsWith("en-GB"));
+    if (ukVoice) {
+      utterance.voice = ukVoice;
+    }
+
+    utterance.onstart = () => setIsSpeaking(true);
+    utterance.onend = () => setIsSpeaking(false);
+    utterance.onerror = () => setIsSpeaking(false);
+
+    window.speechSynthesis.speak(utterance);
+  }, []);
+
+  function resetQuestionState() {
+    setTypedWord("");
+    setTypedSynonym("");
+    setSubmitted(false);
+    setWordCorrect(false);
+    setSynonymCorrect(false);
+    setNearMissSpelling(false);
+    setGeneratedImageUrl(null);
+    setTimeout(() => wordInputRef.current?.focus(), 50);
+  }
+
+  async function loadWords() {
+    setLoading(true);
+    setError(null);
+    try {
+      const { data, error: fetchError } = await supabase
+        .from("vocabulary_words")
+        .select("id, word, synonyms, kid_sentence, image_prompt, image_url");
+
+      if (fetchError) throw fetchError;
+
+      const rows = shuffleArray((data || []) as VocabRow[]);
+      setDeck(rows);
+      setCurrentIndex(0);
+      setScore(0);
+      setQuizFinished(false);
+      resetQuestionState();
+
+      if (rows.length > 0) {
+        setTimeout(() => speakWord(rows[0].word), 150);
+      }
+    } catch (err: unknown) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : typeof err === "object" && err !== null && "message" in err
+          ? String((err as { message: unknown }).message)
+          : "Could not load vocabulary words.";
+      setError(msg);
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    loadWords();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const currentCard = deck[currentIndex];
+
+  async function handleSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!currentCard || submitted) return;
+
+    const cleanTypedWord = typedWord.trim().toLowerCase();
+    const targetWord = currentCard.word.trim().toLowerCase();
+
+    const isWordRight = cleanTypedWord === targetWord;
+    const isClose =
+      !isWordRight &&
+      cleanTypedWord.length > 0 &&
+      levenshteinDistance(cleanTypedWord, targetWord) <= 2;
+
+    const cleanTypedSyn = typedSynonym.trim().toLowerCase().replace(/^to\s+/, "");
+    const normalizedAccepted = currentCard.synonyms.map((s) =>
+      s.trim().toLowerCase().replace(/^to\s+/, "")
+    );
+
+    const isSynRight =
+      cleanTypedSyn.length > 0 && normalizedAccepted.includes(cleanTypedSyn);
+
+    setWordCorrect(isWordRight);
+    setNearMissSpelling(isClose);
+    setSynonymCorrect(isSynRight);
+    setSubmitted(true);
+
+    if (isWordRight && isSynRight) {
+      setScore((prev) => prev + 1);
+    }
+
+    // Safety net: if a word was saved without an image yet, generate & cache it now
+    if (!currentCard.image_url && currentCard.image_prompt) {
+      try {
+        const res = await fetch("/api/generate-image", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            word: currentCard.word,
+            image_prompt: currentCard.image_prompt,
+          }),
+        });
+        if (res.ok) {
+          const data = await res.json();
+          if (data.image_url) {
+            setGeneratedImageUrl(data.image_url);
+            setDeck((prev) =>
+              prev.map((item, idx) =>
+                idx === currentIndex ? { ...item, image_url: data.image_url } : item
+              )
+            );
+          }
+        }
+      } catch {
+        // Non-blocking fallback if offline
+      }
+    }
+  }
+
+  function handleNext() {
+    const nextIdx = currentIndex + 1;
+    if (nextIdx >= deck.length) {
+      setQuizFinished(true);
+    } else {
+      setCurrentIndex(nextIdx);
+      resetQuestionState();
+      // Automatically pronounce the next word on button click
+      speakWord(deck[nextIdx].word);
+    }
+  }
+
+  if (loading) {
+    return (
+      <main className="mx-auto flex min-h-[70vh] max-w-2xl items-center justify-center p-6">
+        <p className="text-base font-medium text-slate-600">Loading your 11+ word deck...</p>
+      </main>
+    );
+  }
+
+  if (error) {
+    return (
+      <main className="mx-auto max-w-2xl p-6">
+        <div className="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">
+          {error}
+        </div>
+      </main>
+    );
+  }
+
+  if (deck.length === 0) {
+    return (
+      <main className="mx-auto max-w-2xl p-6 text-center">
+        <div className="rounded-2xl border border-slate-200 bg-white p-8 shadow-sm">
+          <h1 className="text-xl font-bold text-slate-900">No vocabulary words yet</h1>
+          <p className="mt-2 text-sm text-slate-600">
+            Upload a notebook photo or word list first so your quiz deck is ready.
+          </p>
+          <Link
+            href="/upload"
+            className="mt-5 inline-block rounded-xl bg-indigo-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-indigo-700"
+          >
+            Go to Upload Page
+          </Link>
+        </div>
+      </main>
+    );
+  }
+
+  if (quizFinished) {
+    const percentage = Math.round((score / deck.length) * 100);
+    return (
+      <main className="mx-auto max-w-2xl p-4 sm:p-8">
+        <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center shadow-sm">
+          <p className="text-xs font-bold uppercase tracking-wider text-indigo-600">
+            Round Complete
+          </p>
+          <h1 className="mt-2 text-3xl font-extrabold text-slate-900">
+            You scored {score} out of {deck.length} ({percentage}%)
+          </h1>
+          <p className="mt-2 text-sm text-slate-600">
+            {percentage >= 80
+              ? "Brilliant work! You nailed both the spellings and synonyms."
+              : "Great practice! Shuffle the deck to try the tricky ones again."}
+          </p>
+
+          <div className="mt-6 flex flex-col justify-center gap-3 sm:flex-row">
+            <button
+              type="button"
+              onClick={loadWords}
+              className="rounded-xl bg-indigo-600 px-6 py-3 text-sm font-semibold text-white shadow-sm hover:bg-indigo-700"
+            >
+              Shuffle &amp; Play Again
+            </button>
+            <Link
+              href="/upload"
+              className="rounded-xl border border-slate-300 bg-white px-6 py-3 text-sm font-semibold text-slate-700 hover:bg-slate-50"
+            >
+              Add More Words
+            </Link>
+          </div>
+        </div>
+      </main>
+    );
+  }
+
+  const activeImageUrl = generatedImageUrl || currentCard.image_url;
+
+  return (
+    <main className="mx-auto max-w-2xl p-4 sm:p-8">
+      {/* Progress & Score Header */}
+      <div className="mb-4 flex items-center justify-between text-sm font-semibold text-slate-600">
+        <span>
+          Word {currentIndex + 1} of {deck.length}
+        </span>
+        <span className="rounded-full bg-indigo-50 px-3 py-1 text-indigo-700">
+          Score: {score}
+        </span>
+      </div>
+
+      {/* Progress Bar */}
+      <div className="mb-6 h-2 w-full overflow-hidden rounded-full bg-slate-200">
+        <div
+          className="h-full bg-indigo-600 transition-all duration-300"
+          style={{ width: `${((currentIndex + 1) / deck.length) * 100}%` }}
+        />
+      </div>
+
+      {/* Audio Prompt Card */}
+      <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm sm:p-8">
+        <p className="text-center text-xs font-bold uppercase tracking-wider text-slate-400">
+          11+ Audio Spelling &amp; Synonym Challenge
+        </p>
+
+        {/* Center Listen Controls (Replaces the visible word) */}
+        <div className="mt-5 flex flex-col items-center justify-center">
+          <div className="flex flex-wrap items-center justify-center gap-3">
+            <button
+              type="button"
+              onClick={() => speakWord(currentCard.word, 0.9)}
+              className={`flex items-center gap-2.5 rounded-2xl px-7 py-4 text-lg font-bold text-white shadow-md transition ${
+                isSpeaking
+                  ? "scale-95 bg-indigo-500 ring-4 ring-indigo-200"
+                  : "bg-indigo-600 hover:bg-indigo-700 active:scale-95"
+              }`}
+            >
+              <span className="text-2xl" aria-hidden="true">
+                🔊
+              </span>
+              <span>{isSpeaking ? "Listening..." : "Listen to Word"}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => speakWord(currentCard.word, 0.6)}
+              className="rounded-2xl border border-slate-200 bg-slate-50 px-4 py-4 text-sm font-semibold text-slate-700 transition hover:bg-slate-100 active:scale-95"
+              title="Hear the word pronounced slowly"
+            >
+              🐢 Slowly
+            </button>
+          </div>
+
+          <p className="mt-2.5 text-xs text-slate-500">
+            Tap to hear the word, then spell it and enter its synonym below.
+          </p>
+        </div>
+
+        {/* Answer Form */}
+        <form onSubmit={handleSubmit} className="mt-6 space-y-4">
+          <div>
+            <label
+              htmlFor="word-input"
+              className="block text-xs font-bold uppercase tracking-wide text-slate-600"
+            >
+              1. Spell the word you heard
+            </label>
+            <input
+              id="word-input"
+              ref={wordInputRef}
+              type="text"
+              autoComplete="off"
+              autoCorrect="off"
+              spellCheck={false}
+              disabled={submitted}
+              value={typedWord}
+              onChange={(e) => setTypedWord(e.target.value)}
+              placeholder="Type the spelling here..."
+              className="mt-1.5 w-full rounded-xl border border-slate-300 px-4 py-3 text-base font-medium text-slate-900 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-200 disabled:bg-slate-50"
+              required
+            />
+          </div>
+
+          <div>
+            <label
+              htmlFor="synonym-input"
+              className="block text-xs font-bold uppercase tracking-wide text-slate-600"
+            >
+              2. Type a synonym (a word with the same meaning)
+            </label>
+            <input
+              id="synonym-input"
+              type="text"
+              autoComplete="off"
+              disabled={submitted}
+              value={typedSynonym}
+              onChange={(e) => setTypedSynonym(e.target.value)}
+              placeholder="Type a synonym..."
+              className="mt-1.5 w-full rounded-xl border border-slate-300 px-4 py-3 text-base font-medium text-slate-900 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-200 disabled:bg-slate-50"
+              required
+            />
+          </div>
+
+          {!submitted && (
+            <button
+              type="submit"
+              className="mt-2 w-full rounded-xl bg-indigo-600 py-3.5 text-base font-bold text-white shadow-sm transition hover:bg-indigo-700"
+            >
+              Check Answer
+            </button>
+          )}
+        </form>
+
+        {/* Feedback, Word Reveal, Sentence & Illustration */}
+        {submitted && (
+          <div className="mt-6 space-y-5 border-t border-slate-100 pt-6">
+            {/* Revealed Target Word */}
+            <div className="rounded-xl bg-slate-100 py-3 text-center">
+              <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                The word was
+              </p>
+              <p className="mt-0.5 text-2xl font-extrabold text-slate-900">
+                {currentCard.word}
+              </p>
+            </div>
+
+            {/* Grading Badges */}
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div
+                className={`rounded-xl border p-3.5 text-sm ${
+                  wordCorrect
+                    ? "border-emerald-200 bg-emerald-50 text-emerald-900"
+                    : "border-rose-200 bg-rose-50 text-rose-900"
+                }`}
+              >
+                <p className="font-bold">
+                  {wordCorrect
+                    ? "✓ Word Spelling: Spot on!"
+                    : nearMissSpelling
+                    ? "✗ Word Spelling: Almost!"
+                    : "✗ Word Spelling: Not quite"}
+                </p>
+                {!wordCorrect && (
+                  <p className="mt-1 text-xs">
+                    Correct spelling: <strong>{currentCard.word}</strong>
+                  </p>
+                )}
+              </div>
+
+              <div
+                className={`rounded-xl border p-3.5 text-sm ${
+                  synonymCorrect
+                    ? "border-emerald-200 bg-emerald-50 text-emerald-900"
+                    : "border-rose-200 bg-rose-50 text-rose-900"
+                }`}
+              >
+                <p className="font-bold">
+                  {synonymCorrect ? "✓ Synonym: Great match!" : "✗ Synonym: Try to remember"}
+                </p>
+                <p className="mt-1 text-xs">
+                  Accepted synonyms:{" "}
+                  <strong>{currentCard.synonyms.join(", ")}</strong>
+                </p>
+              </div>
+            </div>
+
+            {/* Kid-Friendly Sentence */}
+            <div className="rounded-xl bg-indigo-50/70 p-4">
+              <p className="mb-1 text-xs font-bold uppercase tracking-wider text-indigo-600">
+                Example Sentence
+              </p>
+              <HighlightedSentence
+                sentence={currentCard.kid_sentence}
+                targetWord={currentCard.word}
+              />
+            </div>
+
+            {/* Story Illustration */}
+            {activeImageUrl && (
+              <div className="overflow-hidden rounded-xl border border-slate-200 bg-slate-50">
+                <img
+                  src={activeImageUrl}
+                  alt={`Illustration for ${currentCard.word}`}
+                  className="mx-auto max-h-72 w-full object-contain"
+                />
+              </div>
+            )}
+
+            <button
+              type="button"
+              onClick={handleNext}
+              autoFocus
+              className="w-full rounded-xl bg-slate-900 py-3.5 text-base font-bold text-white shadow-sm transition hover:bg-slate-800"
+            >
+              {currentIndex + 1 >= deck.length ? "See Final Score →" : "Next Word →"}
+            </button>
+          </div>
+        )}
+      </div>
+    </main>
+  );
+}
