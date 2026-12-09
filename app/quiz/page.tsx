@@ -146,7 +146,7 @@ export default function QuizPage() {
   const [wordCorrect, setWordCorrect] = useState(false);
   const [synonymCorrect, setSynonymCorrect] = useState(false);
   const [nearMissSpelling, setNearMissSpelling] = useState(false);
-
+  const [partialSynonymMatch, setPartialSynonymMatch] = useState(false);
   const [score, setScore] = useState(0);
   const [answeredCount, setAnsweredCount] = useState(0);
   const [quizFinished, setQuizFinished] = useState(false);
@@ -184,6 +184,7 @@ export default function QuizPage() {
     setWordCorrect(false);
     setSynonymCorrect(false);
     setNearMissSpelling(false);
+    setPartialSynonymMatch(false);
     setGeneratedImageUrl(null);
     setTimeout(() => wordInputRef.current?.focus(), 50);
   }
@@ -242,17 +243,33 @@ export default function QuizPage() {
       cleanTypedWord.length > 0 &&
       levenshteinDistance(cleanTypedWord, targetWord) <= 2;
 
-    const cleanTypedSyn = typedSynonym.trim().toLowerCase().replace(/^to\s+/, "");
-    const normalizedAccepted = currentCard.synonyms.map((s) =>
-      s.trim().toLowerCase().replace(/^to\s+/, "")
-    );
+    // Normalize stored synonyms from Supabase
+    const normalizedAccepted = currentCard.synonyms
+      .flatMap((s) => s.split(/[,\/]/))
+      .map((s) => s.trim().toLowerCase().replace(/^to\s+/, ""))
+      .filter(Boolean);
 
+    // Split comma- or slash-separated student answers (e.g. "preserve, save")
+    const typedSynList = typedSynonym
+      .split(/[,\/]/)
+      .map((s) => s.trim().toLowerCase().replace(/^to\s+/, ""))
+      .filter(Boolean);
+
+    // Passes when at least one synonym is typed and EVERY typed synonym is valid
     const isSynRight =
-      cleanTypedSyn.length > 0 && normalizedAccepted.includes(cleanTypedSyn);
+      typedSynList.length > 0 &&
+      typedSynList.every((syn) => normalizedAccepted.includes(syn));
+
+    // Helpful feedback if multiple synonyms were typed and at least one matched
+    const isPartialSyn =
+      !isSynRight &&
+      typedSynList.length > 1 &&
+      typedSynList.some((syn) => normalizedAccepted.includes(syn));
 
     setWordCorrect(isWordRight);
     setNearMissSpelling(isClose);
     setSynonymCorrect(isSynRight);
+    setPartialSynonymMatch(isPartialSyn);
     setSubmitted(true);
     setAnsweredCount((prev) => prev + 1);
 
@@ -566,7 +583,7 @@ export default function QuizPage() {
               htmlFor="synonym-input"
               className="block text-xs font-bold uppercase tracking-wide text-slate-600"
             >
-              2. Type a synonym (a word with the same meaning)
+              2. Type a synonym (or multiple separated by commas)
             </label>
             <input
               id="synonym-input"
@@ -575,7 +592,7 @@ export default function QuizPage() {
               disabled={submitted}
               value={typedSynonym}
               onChange={(e) => setTypedSynonym(e.target.value)}
-              placeholder="Type a synonym..."
+              placeholder="e.g. preserve, save"
               className="mt-1.5 w-full rounded-xl border border-slate-300 px-4 py-3 text-base font-medium text-slate-900 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-200 disabled:bg-slate-50"
               required
             />
@@ -635,7 +652,11 @@ export default function QuizPage() {
                 }`}
               >
                 <p className="font-bold">
-                  {synonymCorrect ? "✓ Synonym: Great match!" : "✗ Synonym: Try to remember"}
+                  {synonymCorrect
+                    ? "✓ Synonym: Great match!"
+                    : partialSynonymMatch
+                    ? "✗ Synonym: One matched, but another didn't"
+                    : "✗ Synonym: Try to remember"}
                 </p>
                 <p className="mt-1 text-xs">
                   Accepted synonyms:{" "}
