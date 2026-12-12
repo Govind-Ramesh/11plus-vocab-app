@@ -3,11 +3,15 @@
 import { useEffect, useState, useRef, useCallback } from "react";
 import { createClient } from "@supabase/supabase-js";
 import Link from "next/link";
+import ComprehensionQuiz from "./ComprehensionQuiz";
 
 const supabase = createClient(
   process.env.NEXT_PUBLIC_SUPABASE_URL!,
   process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
 );
+
+const SESSION_STORAGE_KEY = "11plus_vocab_quiz_session_v1";
+const PRIORITY_WRONG_LIMIT = 5;
 
 interface VocabRow {
   id: string;
@@ -16,9 +20,25 @@ interface VocabRow {
   kid_sentence: string;
   image_prompt: string | null;
   image_url: string | null;
+  wrong_count: number;
 }
 
-// Fisher-Yates shuffle for randomized quiz order without repeats
+interface SavedQuizSession {
+  deck: VocabRow[];
+  currentIndex: number;
+  score: number;
+  answeredCount: number;
+  quizFinished: boolean;
+  sessionSaved: boolean;
+  submitted: boolean;
+  typedWord: string;
+  typedSynonym: string;
+  wordCorrect: boolean;
+  synonymCorrect: boolean;
+  nearMissSpelling: boolean;
+  partialSynonymMatch: boolean;
+}
+
 function shuffleArray<T>(items: T[]): T[] {
   const copy = [...items];
   for (let i = copy.length - 1; i > 0; i--) {
@@ -28,7 +48,23 @@ function shuffleArray<T>(items: T[]): T[] {
   return copy;
 }
 
-// Calculates edit distance to give a gentle hint on near-miss spellings
+function buildPrioritizedDeck(rows: VocabRow[]): VocabRow[] {
+  const normalized = rows.map((r) => ({
+    ...r,
+    wrong_count: r.wrong_count ?? 0,
+  }));
+
+  const wronglyAnswered = normalized
+    .filter((r) => r.wrong_count > 0)
+    .sort((a, b) => b.wrong_count - a.wrong_count);
+
+  const topWrong = wronglyAnswered.slice(0, PRIORITY_WRONG_LIMIT);
+  const topWrongIds = new Set(topWrong.map((r) => r.id));
+  const remainingWords = normalized.filter((r) => !topWrongIds.has(r.id));
+
+  return [...shuffleArray(topWrong), ...shuffleArray(remainingWords)];
+}
+
 function levenshteinDistance(a: string, b: string): number {
   const dp: number[][] = Array.from({ length: a.length + 1 }, () =>
     Array(b.length + 1).fill(0)
@@ -49,7 +85,6 @@ function levenshteinDistance(a: string, b: string): number {
   return dp[a.length][b.length];
 }
 
-// Generates fun, kid-friendly encouragement based on score percentage
 function getMotivationalResult(score: number, answered: number) {
   if (answered === 0) {
     return {
@@ -104,7 +139,6 @@ function getMotivationalResult(score: number, answered: number) {
   };
 }
 
-// Highlights the target word inside the kid-friendly sentence
 function HighlightedSentence({
   sentence,
   targetWord,
@@ -134,9 +168,13 @@ function HighlightedSentence({
 }
 
 export default function QuizPage() {
+  const [quizMode, setQuizMode] = useState<"vocab" | "comprehension">("vocab");
+
   const [deck, setDeck] = useState<VocabRow[]>([]);
   const [currentIndex, setCurrentIndex] = useState(0);
   const [loading, setLoading] = useState(true);
+  const [sessionReady, setSessionReady] = useState(false);
+  const [restoredSession, setRestoredSession] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [isSpeaking, setIsSpeaking] = useState(false);
 
@@ -150,6 +188,8 @@ export default function QuizPage() {
   const [score, setScore] = useState(0);
   const [answeredCount, setAnsweredCount] = useState(0);
   const [quizFinished, setQuizFinished] = useState(false);
+  const [sessionSaved, setSessionSaved] = useState(false);
+  const [saveStatus, setSaveStatus] = useState<string | null>(null);
   const [generatedImageUrl, setGeneratedImageUrl] = useState<string | null>(null);
 
   const wordInputRef = useRef<HTMLInputElement>(null);
@@ -177,6 +217,17 @@ export default function QuizPage() {
     window.speechSynthesis.speak(utterance);
   }, []);
 
+  function handleSwitchMode(nextMode: "vocab" | "comprehension") {
+    if (
+      nextMode === "comprehension" &&
+      typeof window !== "undefined" &&
+      "speechSynthesis" in window
+    ) {
+      window.speechSynthesis.cancel();
+    }
+    setQuizMode(nextMode);
+  }
+
   function resetQuestionState() {
     setTypedWord("");
     setTypedSynonym("");
@@ -189,26 +240,125 @@ export default function QuizPage() {
     setTimeout(() => wordInputRef.current?.focus(), 50);
   }
 
-  async function loadWords() {
+  async function saveSessionScore(finalScore: number, finalAnswered: number) {
+    if (finalAnswered <= 0 || sessionSaved) return;
+
+    setSessionSaved(true);
+    setSaveStatus("Saving score to progress tracker...");
+
+    try {
+      const { error: insertError } = await supabase
+        .from("quiz_sessions")
+        .insert({
+          subject: "vocab",
+          score: finalScore,
+          total_questions: finalAnswered,
+        });
+
+      if (insertError) throw insertError;
+      setSaveStatus("✓ Saved to your Progress Tracker");
+    } catch (err: unknown) {
+      setSessionSaved(false);
+      const msg =
+        err instanceof Error
+          ? err.message
+          : typeof err === "object" && err !== null && "message" in err
+          ? String((err as { message: unknown }).message)
+          : "Could not save session score.";
+      setSaveStatus(`Could not save score: ${msg}`);
+    }
+  }
+
+  async function initializeQuiz(forceFresh = false) {
     setLoading(true);
     setError(null);
     try {
+      let saved: SavedQuizSession | null = null;
+      if (!forceFresh && typeof window !== "undefined") {
+        try {
+          const raw = window.localStorage.getItem(SESSION_STORAGE_KEY);
+          if (raw) {
+            const parsed = JSON.parse(raw) as SavedQuizSession;
+            if (Array.isArray(parsed.deck) && parsed.deck.length > 0) {
+              saved = parsed;
+            }
+          }
+        } catch {
+          window.localStorage.removeItem(SESSION_STORAGE_KEY);
+        }
+      }
+
       const { data, error: fetchError } = await supabase
         .from("vocabulary_words")
-        .select("id, word, synonyms, kid_sentence, image_prompt, image_url");
+        .select(
+          "id, word, synonyms, kid_sentence, image_prompt, image_url, wrong_count"
+        );
 
       if (fetchError) throw fetchError;
 
-      const rows = shuffleArray((data || []) as VocabRow[]);
-      setDeck(rows);
+      const latestRows = ((data || []) as VocabRow[]).map((row) => ({
+        ...row,
+        wrong_count: row.wrong_count ?? 0,
+      }));
+
+      if (saved && latestRows.length > 0) {
+        const latestById = new Map(latestRows.map((row) => [row.id, row]));
+
+        const syncedDeck = saved.deck
+          .filter((item) => latestById.has(item.id))
+          .map((item) => latestById.get(item.id)!);
+
+        const existingIds = new Set(syncedDeck.map((item) => item.id));
+        const newlyAdded = latestRows.filter((row) => !existingIds.has(row.id));
+        const mergedDeck = [...syncedDeck, ...newlyAdded];
+
+        if (mergedDeck.length > 0) {
+          const safeIndex = Math.min(saved.currentIndex, mergedDeck.length - 1);
+          setDeck(mergedDeck);
+          setCurrentIndex(safeIndex);
+          setScore(saved.score || 0);
+          setAnsweredCount(saved.answeredCount || 0);
+          setQuizFinished(Boolean(saved.quizFinished));
+          setSessionSaved(Boolean(saved.sessionSaved));
+          setSaveStatus(
+            saved.sessionSaved ? "✓ Saved to your Progress Tracker" : null
+          );
+          setSubmitted(Boolean(saved.submitted));
+          setTypedWord(saved.typedWord || "");
+          setTypedSynonym(saved.typedSynonym || "");
+          setWordCorrect(Boolean(saved.wordCorrect));
+          setSynonymCorrect(Boolean(saved.synonymCorrect));
+          setNearMissSpelling(Boolean(saved.nearMissSpelling));
+          setPartialSynonymMatch(Boolean(saved.partialSynonymMatch));
+          setGeneratedImageUrl(null);
+          setRestoredSession(saved.answeredCount > 0 || safeIndex > 0);
+          setSessionReady(true);
+
+          if (!saved.submitted && !saved.quizFinished) {
+            setTimeout(() => wordInputRef.current?.focus(), 50);
+          }
+          return;
+        }
+      }
+
+      if (typeof window !== "undefined") {
+        window.localStorage.removeItem(SESSION_STORAGE_KEY);
+      }
+
+      const freshDeck = buildPrioritizedDeck(latestRows);
+      setDeck(freshDeck);
       setCurrentIndex(0);
       setScore(0);
       setAnsweredCount(0);
       setQuizFinished(false);
+      setSessionSaved(false);
+      setSaveStatus(null);
+      setRestoredSession(false);
       resetQuestionState();
+      setSessionReady(true);
 
-      if (rows.length > 0) {
-        setTimeout(() => speakWord(rows[0].word), 150);
+      if (freshDeck.length > 0) {
+        setTimeout(() => speakWord(freshDeck[0].word), 150);
       }
     } catch (err: unknown) {
       const msg =
@@ -224,9 +374,87 @@ export default function QuizPage() {
   }
 
   useEffect(() => {
-    loadWords();
+    initializeQuiz(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useEffect(() => {
+    if (!sessionReady || typeof window === "undefined") return;
+    if (deck.length === 0) return;
+
+    const snapshot: SavedQuizSession = {
+      deck,
+      currentIndex,
+      score,
+      answeredCount,
+      quizFinished,
+      sessionSaved,
+      submitted,
+      typedWord,
+      typedSynonym,
+      wordCorrect,
+      synonymCorrect,
+      nearMissSpelling,
+      partialSynonymMatch,
+    };
+
+    try {
+      window.localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(snapshot));
+    } catch {
+      // Ignore storage quota errors in private browsing modes
+    }
+  }, [
+    sessionReady,
+    deck,
+    currentIndex,
+    score,
+    answeredCount,
+    quizFinished,
+    sessionSaved,
+    submitted,
+    typedWord,
+    typedSynonym,
+    wordCorrect,
+    synonymCorrect,
+    nearMissSpelling,
+    partialSynonymMatch,
+  ]);
+
+  const modeSwitcher = (
+    <div className="mx-auto mb-6 flex max-w-md rounded-2xl border border-slate-200 bg-white p-1.5 shadow-sm">
+      <button
+        type="button"
+        onClick={() => handleSwitchMode("vocab")}
+        className={`flex-1 rounded-xl py-2.5 text-sm font-extrabold transition ${
+          quizMode === "vocab"
+            ? "bg-indigo-600 text-white shadow-sm"
+            : "text-slate-600 hover:bg-slate-50"
+        }`}
+      >
+        🔊 Vocabulary Quiz
+      </button>
+      <button
+        type="button"
+        onClick={() => handleSwitchMode("comprehension")}
+        className={`flex-1 rounded-xl py-2.5 text-sm font-extrabold transition ${
+          quizMode === "comprehension"
+            ? "bg-indigo-600 text-white shadow-sm"
+            : "text-slate-600 hover:bg-slate-50"
+        }`}
+      >
+        📖 Comprehension Quiz
+      </button>
+    </div>
+  );
+
+  if (quizMode === "comprehension") {
+    return (
+      <main className="mx-auto max-w-6xl p-4 sm:p-8">
+        {modeSwitcher}
+        <ComprehensionQuiz />
+      </main>
+    );
+  }
 
   const currentCard = deck[currentIndex];
 
@@ -243,28 +471,30 @@ export default function QuizPage() {
       cleanTypedWord.length > 0 &&
       levenshteinDistance(cleanTypedWord, targetWord) <= 2;
 
-    // Normalize stored synonyms from Supabase
     const normalizedAccepted = currentCard.synonyms
       .flatMap((s) => s.split(/[,\/]/))
       .map((s) => s.trim().toLowerCase().replace(/^to\s+/, ""))
       .filter(Boolean);
 
-    // Split comma- or slash-separated student answers (e.g. "preserve, save")
     const typedSynList = typedSynonym
       .split(/[,\/]/)
       .map((s) => s.trim().toLowerCase().replace(/^to\s+/, ""))
       .filter(Boolean);
 
-    // Passes when at least one synonym is typed and EVERY typed synonym is valid
     const isSynRight =
       typedSynList.length > 0 &&
       typedSynList.every((syn) => normalizedAccepted.includes(syn));
 
-    // Helpful feedback if multiple synonyms were typed and at least one matched
     const isPartialSyn =
       !isSynRight &&
       typedSynList.length > 1 &&
       typedSynList.some((syn) => normalizedAccepted.includes(syn));
+
+    const isFullyRight = isWordRight && isSynRight;
+    const currentWrongCount = currentCard.wrong_count ?? 0;
+    const updatedWrongCount = isFullyRight
+      ? Math.max(0, currentWrongCount - 1)
+      : currentWrongCount + 1;
 
     setWordCorrect(isWordRight);
     setNearMissSpelling(isClose);
@@ -273,11 +503,28 @@ export default function QuizPage() {
     setSubmitted(true);
     setAnsweredCount((prev) => prev + 1);
 
-    if (isWordRight && isSynRight) {
+    if (isFullyRight) {
       setScore((prev) => prev + 1);
     }
 
-    // Safety net: if a word was saved without an image yet, generate & cache it now
+    setDeck((prev) =>
+      prev.map((item, idx) =>
+        idx === currentIndex ? { ...item, wrong_count: updatedWrongCount } : item
+      )
+    );
+
+    if (updatedWrongCount !== currentWrongCount) {
+      supabase
+        .from("vocabulary_words")
+        .update({ wrong_count: updatedWrongCount })
+        .eq("id", currentCard.id)
+        .then(({ error: updateError }) => {
+          if (updateError) {
+            console.error("Failed to update wrong_count:", updateError.message);
+          }
+        });
+    }
+
     if (!currentCard.image_url && currentCard.image_prompt) {
       try {
         const res = await fetch("/api/generate-image", {
@@ -300,15 +547,17 @@ export default function QuizPage() {
           }
         }
       } catch {
-        // Non-blocking fallback if offline
+        // Non-blocking fallback
       }
     }
   }
 
   function handleNext() {
+    setRestoredSession(false);
     const nextIdx = currentIndex + 1;
     if (nextIdx >= deck.length) {
       setQuizFinished(true);
+      saveSessionScore(score, answeredCount);
     } else {
       setCurrentIndex(nextIdx);
       resetQuestionState();
@@ -316,40 +565,39 @@ export default function QuizPage() {
     }
   }
 
-  // Allows the child to end the quiz early and see their score so far
   function handleStopQuiz() {
     if (typeof window !== "undefined" && "speechSynthesis" in window) {
       window.speechSynthesis.cancel();
     }
     setQuizFinished(true);
+    saveSessionScore(score, answeredCount);
   }
 
-  // Closes the scorecard, resets score to 0, reshuffles, and returns to quiz screen
   function handleCloseScoreCard() {
-    const reshuffled = shuffleArray(deck);
-    setDeck(reshuffled);
-    setCurrentIndex(0);
-    setScore(0);
-    setAnsweredCount(0);
-    setQuizFinished(false);
-    resetQuestionState();
-
-    if (reshuffled.length > 0) {
-      speakWord(reshuffled[0].word);
+    if (typeof window !== "undefined") {
+      window.localStorage.removeItem(SESSION_STORAGE_KEY);
     }
+    setRestoredSession(false);
+    initializeQuiz(true);
   }
 
   if (loading) {
     return (
-      <main className="mx-auto flex min-h-[70vh] max-w-2xl items-center justify-center p-6">
-        <p className="text-base font-medium text-slate-600">Loading your 11+ word deck...</p>
+      <main className="mx-auto max-w-2xl p-4 sm:p-8">
+        {modeSwitcher}
+        <div className="flex min-h-[40vh] items-center justify-center">
+          <p className="text-base font-medium text-slate-600">
+            Loading your 11+ word deck...
+          </p>
+        </div>
       </main>
     );
   }
 
   if (error) {
     return (
-      <main className="mx-auto max-w-2xl p-6">
+      <main className="mx-auto max-w-2xl p-4 sm:p-8">
+        {modeSwitcher}
         <div className="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">
           {error}
         </div>
@@ -359,11 +607,12 @@ export default function QuizPage() {
 
   if (deck.length === 0) {
     return (
-      <main className="mx-auto max-w-2xl p-6 text-center">
+      <main className="mx-auto max-w-2xl p-4 text-center sm:p-8">
+        {modeSwitcher}
         <div className="rounded-2xl border border-slate-200 bg-white p-8 shadow-sm">
           <h1 className="text-xl font-bold text-slate-900">No vocabulary words yet</h1>
           <p className="mt-2 text-sm text-slate-600">
-            Upload a notebook photo or word list first so your quiz deck is ready.
+            Upload a notebook photo or word list first, or switch to Comprehension Quiz above!
           </p>
           <Link
             href="/upload"
@@ -376,7 +625,6 @@ export default function QuizPage() {
     );
   }
 
-  // Fun & Motivational Final Score Card
   if (quizFinished) {
     const percentage =
       answeredCount > 0 ? Math.round((score / answeredCount) * 100) : 0;
@@ -385,8 +633,8 @@ export default function QuizPage() {
 
     return (
       <main className="mx-auto max-w-2xl p-4 sm:p-8">
+        {modeSwitcher}
         <div className="relative overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-lg">
-          {/* Top-right Close (X) Button */}
           <button
             type="button"
             onClick={handleCloseScoreCard}
@@ -397,7 +645,6 @@ export default function QuizPage() {
             ✕
           </button>
 
-          {/* Celebratory Gradient Header */}
           <div
             className={`bg-gradient-to-r ${result.bannerClass} px-6 py-8 text-center text-white`}
           >
@@ -412,9 +659,7 @@ export default function QuizPage() {
             </h1>
           </div>
 
-          {/* Score & Stars Breakdown */}
           <div className="p-6 text-center sm:p-8">
-            {/* 5-Star Visual Rating */}
             {answeredCount > 0 && (
               <div
                 className="mb-4 flex justify-center gap-1.5 text-3xl"
@@ -433,7 +678,6 @@ export default function QuizPage() {
               </div>
             )}
 
-            {/* Big Score Pill */}
             <div className="mx-auto inline-flex flex-col items-center rounded-2xl border-2 border-indigo-100 bg-indigo-50/70 px-8 py-4">
               <span className="text-xs font-bold uppercase tracking-wider text-indigo-600">
                 Your Final Score
@@ -453,25 +697,35 @@ export default function QuizPage() {
               </span>
             </div>
 
-            <p className="mx-auto mt-5 max-w-md text-base leading-relaxed text-slate-700">
+            {saveStatus && (
+              <p className="mt-3 text-xs font-semibold text-emerald-700">
+                {saveStatus}
+              </p>
+            )}
+
+            <p className="mx-auto mt-4 max-w-md text-base leading-relaxed text-slate-700">
               {result.message}
             </p>
 
-            {/* Close & Reset Button */}
             <div className="mt-7 flex flex-col justify-center gap-3 sm:flex-row">
               <button
                 type="button"
                 onClick={handleCloseScoreCard}
                 autoFocus
-                className="rounded-xl bg-indigo-600 px-7 py-3.5 text-base font-bold text-white shadow-sm transition hover:bg-indigo-700"
+                className="rounded-xl bg-indigo-600 px-6 py-3.5 text-base font-bold text-white shadow-sm transition hover:bg-indigo-700"
               >
                 Close &amp; Start Fresh Quiz
               </button>
               <Link
-                href="/upload"
-                className="rounded-xl border border-slate-300 bg-white px-6 py-3.5 text-base font-semibold text-slate-700 transition hover:bg-slate-50"
+                href="/progress"
+                onClick={() => {
+                  if (typeof window !== "undefined") {
+                    window.localStorage.removeItem(SESSION_STORAGE_KEY);
+                  }
+                }}
+                className="rounded-xl border border-indigo-200 bg-indigo-50 px-6 py-3.5 text-base font-bold text-indigo-700 transition hover:bg-indigo-100"
               >
-                Add More Words
+                View My Progress 📈
               </Link>
             </div>
           </div>
@@ -484,11 +738,20 @@ export default function QuizPage() {
 
   return (
     <main className="mx-auto max-w-2xl p-4 sm:p-8">
+      {modeSwitcher}
+
       {/* Progress, Score & Stop Test Header */}
       <div className="mb-4 flex flex-wrap items-center justify-between gap-2 text-sm font-semibold text-slate-600">
-        <span>
-          Word {currentIndex + 1} of {deck.length}
-        </span>
+        <div className="flex items-center gap-2">
+          <span>
+            Word {currentIndex + 1} of {deck.length}
+          </span>
+          {restoredSession && (
+            <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-medium text-emerald-700">
+              Session resumed
+            </span>
+          )}
+        </div>
 
         <div className="flex items-center gap-2">
           <span className="rounded-full bg-indigo-50 px-3 py-1 text-indigo-700">
@@ -516,9 +779,18 @@ export default function QuizPage() {
 
       {/* Audio Prompt Card */}
       <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm sm:p-8">
-        <p className="text-center text-xs font-bold uppercase tracking-wider text-slate-400">
-          11+ Audio Spelling &amp; Synonym Challenge
-        </p>
+        <div className="flex flex-col items-center gap-1.5">
+          <p className="text-center text-xs font-bold uppercase tracking-wider text-slate-400">
+            11+ Audio Spelling &amp; Synonym Challenge
+          </p>
+
+          {currentCard.wrong_count > 0 && (
+            <span className="rounded-full border border-amber-200 bg-amber-50 px-3 py-0.5 text-xs font-bold text-amber-800">
+              🎯 Tricky Word Review • Missed {currentCard.wrong_count}{" "}
+              {currentCard.wrong_count === 1 ? "time" : "times"}
+            </span>
+          )}
+        </div>
 
         {/* Center Listen Controls */}
         <div className="mt-5 flex flex-col items-center justify-center">
@@ -611,7 +883,6 @@ export default function QuizPage() {
         {/* Feedback, Word Reveal, Sentence & Illustration */}
         {submitted && (
           <div className="mt-6 space-y-5 border-t border-slate-100 pt-6">
-            {/* Revealed Target Word */}
             <div className="rounded-xl bg-slate-100 py-3 text-center">
               <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
                 The word was
@@ -621,7 +892,6 @@ export default function QuizPage() {
               </p>
             </div>
 
-            {/* Grading Badges */}
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div
                 className={`rounded-xl border p-3.5 text-sm ${
@@ -665,7 +935,6 @@ export default function QuizPage() {
               </div>
             </div>
 
-            {/* Kid-Friendly Sentence */}
             <div className="rounded-xl bg-indigo-50/70 p-4">
               <p className="mb-1 text-xs font-bold uppercase tracking-wider text-indigo-600">
                 Example Sentence
@@ -676,7 +945,6 @@ export default function QuizPage() {
               />
             </div>
 
-            {/* Story Illustration */}
             {activeImageUrl && (
               <div className="overflow-hidden rounded-xl border border-slate-200 bg-slate-50">
                 <img

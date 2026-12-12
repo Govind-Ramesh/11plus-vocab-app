@@ -15,21 +15,27 @@ export default function RootLayout({
   return (
     <html lang="en">
       <body className="min-h-screen bg-slate-50 text-slate-900 antialiased">
-        <header className="border-b border-slate-200 bg-white">
-          <nav className="mx-auto flex max-w-4xl items-center justify-between px-4 py-3 sm:px-8">
+        <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur-sm">
+          <nav className="mx-auto flex max-w-4xl flex-wrap items-center justify-between gap-2 px-4 py-3 sm:px-8">
             <Link href="/quiz" className="text-base font-extrabold text-indigo-600">
               11+ Vocab Builder
             </Link>
-            <div className="flex gap-2">
+            <div className="flex items-center gap-1.5 sm:gap-2">
               <Link
                 href="/quiz"
-                className="rounded-lg px-3 py-1.5 text-sm font-semibold text-slate-700 hover:bg-slate-100"
+                className="rounded-lg px-2.5 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-100 sm:px-3 sm:text-sm"
               >
                 Practice Quiz
               </Link>
               <Link
+                href="/progress"
+                className="rounded-lg px-2.5 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-100 sm:px-3 sm:text-sm"
+              >
+                View Progress 📈
+              </Link>
+              <Link
                 href="/upload"
-                className="rounded-lg bg-indigo-50 px-3 py-1.5 text-sm font-semibold text-indigo-700 hover:bg-indigo-100"
+                className="rounded-lg bg-indigo-50 px-2.5 py-1.5 text-xs font-semibold text-indigo-700 transition hover:bg-indigo-100 sm:px-3 sm:text-sm"
               >
                 + Upload Words
               </Link>

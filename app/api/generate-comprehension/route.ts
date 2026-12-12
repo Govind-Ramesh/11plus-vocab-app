@@ -1,0 +1,273 @@
+import { NextRequest, NextResponse } from "next/server";
+import { GoogleGenAI, Type } from "@google/genai";
+import { generateWithRetry } from "../../../lib/gemini";
+
+export const runtime = "nodejs";
+export const maxDuration = 60;
+
+const comprehensionSchema = {
+  type: Type.OBJECT,
+  properties: {
+    title: {
+      type: Type.STRING,
+      description: "Title of the passage or poem.",
+    },
+    genre: {
+      type: Type.STRING,
+      description: "One of: fiction, non-fiction, poetry",
+    },
+    author_or_source: {
+      type: Type.STRING,
+      description: "Author name or '11+ Practice Passage'.",
+    },
+    passage: {
+      type: Type.STRING,
+      description:
+        "Full original reading passage (320-450 words). Separate paragraphs or stanzas with double newlines (\\n\\n). For non-fiction, prefix section headings with '## '.",
+    },
+    glossary: {
+      type: Type.ARRAY,
+      description:
+        "Optional 0-3 tricky vocabulary definitions shown at the bottom of the passage.",
+      items: {
+        type: Type.OBJECT,
+        properties: {
+          term: { type: Type.STRING },
+          definition: { type: Type.STRING },
+        },
+        required: ["term", "definition"],
+      },
+    },
+    questions: {
+      type: Type.ARRAY,
+      description:
+        "12 questions ordered across Challenge 1, Challenge 2, and Challenge 3.",
+      items: {
+        type: Type.OBJECT,
+        properties: {
+          id: {
+            type: Type.STRING,
+            description: "Unique ID like c1_q1, c2_q1, c3_q1",
+          },
+          challenge: {
+            type: Type.INTEGER,
+            description: "1 for Challenge 1, 2 for Challenge 2, 3 for Challenge 3",
+          },
+          question_number: {
+            type: Type.INTEGER,
+            description: "Question number within that challenge (1, 2, 3, 4)",
+          },
+          type: {
+            type: Type.STRING,
+            description:
+              "Must be one of: 'mcq' (tick one option), 'true_false' (4-row True/False grid), 'find_and_copy' (exact word/phrase or short fact), or 'short_answer' (inference, phrase meaning, character intent, evidence, or prediction)",
+          },
+          prompt: {
+            type: Type.STRING,
+            description: "The exact question text shown to the student.",
+          },
+          marks: {
+            type: Type.INTEGER,
+            description: "Marks available (1 or 2).",
+          },
+          options: {
+            type: Type.ARRAY,
+            items: { type: Type.STRING },
+            description:
+              "For 'mcq' only: 4 answer choices. Empty array for other types.",
+          },
+          correct_option: {
+            type: Type.STRING,
+            description:
+              "For 'mcq' only: exact string matching the right option.",
+          },
+          statements: {
+            type: Type.ARRAY,
+            description:
+              "For 'true_false' only: 4 statements with boolean answers. Empty array for other types.",
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                text: { type: Type.STRING },
+                answer: { type: Type.BOOLEAN },
+              },
+              required: ["text", "answer"],
+            },
+          },
+          acceptable_answers: {
+            type: Type.ARRAY,
+            items: { type: Type.STRING },
+            description:
+              "For 'find_and_copy': exact word(s)/phrases accepted. For 'short_answer': key points required for full marks.",
+          },
+          model_answer: {
+            type: Type.STRING,
+            description:
+              "Clear, kid-friendly model answer and explanation shown after grading.",
+          },
+        },
+        required: [
+          "id",
+          "challenge",
+          "question_number",
+          "type",
+          "prompt",
+          "marks",
+          "options",
+          "correct_option",
+          "statements",
+          "acceptable_answers",
+          "model_answer",
+        ],
+      },
+    },
+  },
+  required: [
+    "title",
+    "genre",
+    "author_or_source",
+    "passage",
+    "glossary",
+    "questions",
+  ],
+};
+
+const BASE_BLUEPRINT = `
+You are an expert UK 11+ and KS2 English comprehension author.
+Create a BRAND-NEW, original reading comprehension passage (320-450 words) for a 10-11 year old student, plus a 12-question comprehension paper modeled strictly on UK 11+ / KS2 Challenge 1, 2, 3 worksheets.
+
+Passage Formatting Rules:
+- If 'non-fiction': Write 4-5 informative paragraphs with clear section subheadings prefixed by '## ' (e.g. '## Early Life').
+- If 'fiction': Write a vivid narrative scene with strong verbs, adjectives, and figurative language, plus 2-3 glossary terms for specialized words.
+- If 'poetry': Write 4-6 rhyming/rhythmic stanzas separated by '\\n\\n' using similes, personification, and rich imagery.
+
+Question Paper Structure (4 questions per Challenge, 12 questions total):
+- Challenge 1 (Literal Retrieval & Vocabulary — 1 mark each):
+  * Q1: 'find_and_copy' — literal fact retrieval from the text.
+  * Q2: 'mcq' — "Which of these words is closest in meaning to '...' in this sentence?" with 4 options.
+  * Q3: 'find_and_copy' — "Find and copy a word or phrase that shows..."
+  * Q4: 'find_and_copy' — direct detail or reference question.
+- Challenge 2 (Inference, Evidence & Figurative Language — 1-2 marks each):
+  * Q1: 'short_answer' (1 mark) — inference question referencing a specific paragraph/heading.
+  * Q2: 'short_answer' (2 marks) — explain the meaning of a figurative phrase or word choice in context.
+  * Q3: 'find_and_copy' (1 mark) — "Find and copy another word in the text that means the same as..."
+  * Q4: 'short_answer' (2 marks) — evidence-backed inference ("Why do you think... Give evidence from the text.").
+- Challenge 3 (Deep Inference, True/False & Prediction — 1-2 marks each):
+  * Q1: 'true_false' (2 marks) — 4 statements testing careful reading (mix of true and false).
+  * Q2: 'short_answer' (2 marks) — character trait or author/poet intent ("What does this tell you about...").
+  * Q3: 'short_answer' (1 mark) — overall theme, summary, or lasting impact.
+  * Q4: 'short_answer' (2 marks) — open-ended prediction or personal evaluation ("What do you think might happen next? Give a reason based on the text.").
+`;
+
+function cleanJson(rawText: string | undefined) {
+  if (!rawText || !rawText.trim()) {
+    throw new Error("Gemini returned an empty response.");
+  }
+  return JSON.parse(
+    rawText
+      .replace(/^```json\s*/i, "")
+      .replace(/```\s*$/i, "")
+      .trim()
+  );
+}
+
+export async function POST(req: NextRequest) {
+  try {
+    const apiKey = process.env.GEMINI_API_KEY;
+    if (!apiKey) {
+      return NextResponse.json(
+        { error: "Missing GEMINI_API_KEY environment variable." },
+        { status: 500 }
+      );
+    }
+
+    const ai = new GoogleGenAI({ apiKey });
+    const contentType = req.headers.get("content-type") || "";
+    let generatedData;
+
+    if (contentType.includes("multipart/form-data")) {
+      const formData = await req.formData();
+      const file = formData.get("file") as File | null;
+      const topic = String(formData.get("topic") || "").trim();
+
+      if (!file) {
+        return NextResponse.json(
+          { error: "No sample file provided." },
+          { status: 400 }
+        );
+      }
+
+      const bytes = await file.arrayBuffer();
+      const base64Data = Buffer.from(bytes).toString("base64");
+
+      const sampleGuidedPrompt = `
+        ${BASE_BLUEPRINT}
+
+        IMPORTANT: Look at the attached sample worksheet to match its exact genre, reading level, tone, and Challenge 1–3 question pattern, then write a COMPLETELY NEW, ORIGINAL passage and NEW questions on a fresh topic. Do NOT copy the passage or questions from the attached file.
+        ${topic ? `Use this topic for the new passage: ${topic}` : ""}
+      `;
+
+      const response = await generateWithRetry(ai, {
+        contents: [
+          {
+            inlineData: {
+              mimeType: file.type || "application/pdf",
+              data: base64Data,
+            },
+          },
+          sampleGuidedPrompt,
+        ],
+        config: {
+          responseMimeType: "application/json",
+          responseSchema: comprehensionSchema,
+        },
+      });
+
+      generatedData = cleanJson(response.text);
+    } else {
+      const body = await req.json();
+      const genre = String(body.genre || "fiction").toLowerCase();
+      const topic = String(body.topic || "").trim();
+
+      const prompt = `
+        ${BASE_BLUEPRINT}
+
+        Requested Genre: ${genre}
+        ${
+          topic
+            ? `Requested Topic / Theme: ${topic}`
+            : "Choose an imaginative, age-appropriate topic suitable for UK 11+ preparation."
+        }
+      `;
+
+      const response = await generateWithRetry(ai, {
+        contents: prompt,
+        config: {
+          responseMimeType: "application/json",
+          responseSchema: comprehensionSchema,
+        },
+      });
+
+      generatedData = cleanJson(response.text);
+    }
+
+    const totalMarks = Array.isArray(generatedData.questions)
+      ? generatedData.questions.reduce(
+          (sum: number, q: { marks?: number }) => sum + (Number(q.marks) || 1),
+          0
+        )
+      : 15;
+
+    return NextResponse.json({
+      item: {
+        ...generatedData,
+        total_marks: totalMarks,
+      },
+    });
+  } catch (err: unknown) {
+    console.error("Comprehension generation error:", err);
+    const message =
+      err instanceof Error ? err.message : "Failed to generate comprehension.";
+    return NextResponse.json({ error: message }, { status: 500 });
+  }
+}
