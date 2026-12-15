@@ -4,6 +4,7 @@ import { useEffect, useState, useRef, useCallback } from "react";
 import { createClient } from "@supabase/supabase-js";
 import Link from "next/link";
 import ComprehensionQuiz from "./ComprehensionQuiz";
+import MathsQuiz from "./MathsQuiz";
 
 const supabase = createClient(
   process.env.NEXT_PUBLIC_SUPABASE_URL!,
@@ -168,7 +169,9 @@ function HighlightedSentence({
 }
 
 export default function QuizPage() {
-  const [quizMode, setQuizMode] = useState<"vocab" | "comprehension">("vocab");
+  const [quizMode, setQuizMode] = useState<"vocab" | "comprehension" | "maths">(
+    "vocab"
+  );
 
   const [deck, setDeck] = useState<VocabRow[]>([]);
   const [currentIndex, setCurrentIndex] = useState(0);
@@ -217,9 +220,9 @@ export default function QuizPage() {
     window.speechSynthesis.speak(utterance);
   }, []);
 
-  function handleSwitchMode(nextMode: "vocab" | "comprehension") {
+  function handleSwitchMode(nextMode: "vocab" | "comprehension" | "maths") {
     if (
-      nextMode === "comprehension" &&
+      nextMode !== "vocab" &&
       typeof window !== "undefined" &&
       "speechSynthesis" in window
     ) {
@@ -421,28 +424,39 @@ export default function QuizPage() {
   ]);
 
   const modeSwitcher = (
-    <div className="mx-auto mb-6 flex max-w-md rounded-2xl border border-slate-200 bg-white p-1.5 shadow-sm">
+    <div className="mx-auto mb-6 flex max-w-xl rounded-2xl border border-slate-200 bg-white p-1.5 shadow-sm">
       <button
         type="button"
         onClick={() => handleSwitchMode("vocab")}
-        className={`flex-1 rounded-xl py-2.5 text-sm font-extrabold transition ${
+        className={`flex-1 rounded-xl py-2.5 text-xs font-extrabold transition sm:text-sm ${
           quizMode === "vocab"
             ? "bg-indigo-600 text-white shadow-sm"
             : "text-slate-600 hover:bg-slate-50"
         }`}
       >
-        🔊 Vocabulary Quiz
+        🔊 Vocabulary
       </button>
       <button
         type="button"
         onClick={() => handleSwitchMode("comprehension")}
-        className={`flex-1 rounded-xl py-2.5 text-sm font-extrabold transition ${
+        className={`flex-1 rounded-xl py-2.5 text-xs font-extrabold transition sm:text-sm ${
           quizMode === "comprehension"
             ? "bg-indigo-600 text-white shadow-sm"
             : "text-slate-600 hover:bg-slate-50"
         }`}
       >
-        📖 Comprehension Quiz
+        📖 Comprehension
+      </button>
+      <button
+        type="button"
+        onClick={() => handleSwitchMode("maths")}
+        className={`flex-1 rounded-xl py-2.5 text-xs font-extrabold transition sm:text-sm ${
+          quizMode === "maths"
+            ? "bg-indigo-600 text-white shadow-sm"
+            : "text-slate-600 hover:bg-slate-50"
+        }`}
+      >
+        🔢 Maths
       </button>
     </div>
   );
@@ -452,6 +466,15 @@ export default function QuizPage() {
       <main className="mx-auto max-w-6xl p-4 sm:p-8">
         {modeSwitcher}
         <ComprehensionQuiz />
+      </main>
+    );
+  }
+
+  if (quizMode === "maths") {
+    return (
+      <main className="mx-auto max-w-4xl p-4 sm:p-8">
+        {modeSwitcher}
+        <MathsQuiz />
       </main>
     );
   }
@@ -612,7 +635,7 @@ export default function QuizPage() {
         <div className="rounded-2xl border border-slate-200 bg-white p-8 shadow-sm">
           <h1 className="text-xl font-bold text-slate-900">No vocabulary words yet</h1>
           <p className="mt-2 text-sm text-slate-600">
-            Upload a notebook photo or word list first, or switch to Comprehension Quiz above!
+            Upload a notebook photo or word list first, or switch to Comprehension or Maths above!
           </p>
           <Link
             href="/upload"
