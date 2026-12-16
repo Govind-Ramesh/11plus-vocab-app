@@ -21,9 +21,14 @@ interface QuizSessionRow {
 const SUBJECT_TABS = [
   { id: "vocab", label: "Vocabulary", icon: "📚" },
   { id: "comprehension", label: "Comprehension", icon: "📖" },
-  { id: "math", label: "Maths", icon: "🔢" },
+  { id: "maths", label: "Maths", icon: "🔢" },
   { id: "all", label: "All Subjects", icon: "🌟" },
 ] as const;
+
+function normalizeSubjectKey(raw: string): string {
+  const cleaned = (raw || "").toLowerCase().trim();
+  return cleaned === "math" ? "maths" : cleaned;
+}
 
 function formatShortDate(iso: string) {
   return new Date(iso).toLocaleDateString("en-GB", {
@@ -42,7 +47,8 @@ function formatFullDateTime(iso: string) {
 }
 
 function getSubjectLabel(subject: string) {
-  const match = SUBJECT_TABS.find((t) => t.id === subject);
+  const normalized = normalizeSubjectKey(subject);
+  const match = SUBJECT_TABS.find((t) => t.id === normalized);
   return match ? `${match.icon} ${match.label}` : subject;
 }
 
@@ -79,7 +85,7 @@ function getComparisonEncouragement(
     subtext:
       latest.total_questions > previous.total_questions
         ? `You tackled ${latest.total_questions} questions this round compared to ${previous.total_questions} last time—great stamina!`
-        : "Some word sets are extra tricky. Take another quick spin and see if you can beat your previous score!",
+        : "Some sets are extra tricky. Take another quick spin and see if you can beat your previous score!",
   };
 }
 
@@ -121,7 +127,9 @@ export default function ProgressPage() {
 
   const filteredSessions = useMemo(() => {
     if (selectedSubject === "all") return sessions;
-    return sessions.filter((s) => s.subject === selectedSubject);
+    return sessions.filter(
+      (s) => normalizeSubjectKey(s.subject) === selectedSubject
+    );
   }, [sessions, selectedSubject]);
 
   const stats = useMemo(() => {
@@ -231,18 +239,14 @@ export default function ProgressPage() {
             sessions recorded yet!
           </h2>
           <p className="mx-auto mt-2 max-w-md text-sm text-slate-600">
-            {selectedSubject === "vocab" || selectedSubject === "all"
-              ? "Complete a quick practice quiz (even 3 or 5 words!) and your score will appear here automatically."
-              : "This subject area is ready for when you add questions for it!"}
+            Complete a practice quiz and your score will appear here automatically.
           </p>
-          {(selectedSubject === "vocab" || selectedSubject === "all") && (
-            <Link
-              href="/quiz"
-              className="mt-6 inline-block rounded-xl bg-indigo-600 px-6 py-3 text-sm font-bold text-white hover:bg-indigo-700"
-            >
-              Take Your First Quiz
-            </Link>
-          )}
+          <Link
+            href="/quiz"
+            className="mt-6 inline-block rounded-xl bg-indigo-600 px-6 py-3 text-sm font-bold text-white hover:bg-indigo-700"
+          >
+            Take Your First Quiz
+          </Link>
         </div>
       )}
 
@@ -383,7 +387,7 @@ export default function ProgressPage() {
 
             <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
               <p className="text-xs font-bold uppercase tracking-wider text-slate-400">
-                Words Practised
+                Questions Practised
               </p>
               <p className="mt-1 text-3xl font-black text-amber-500">
                 {stats.totalQuestions}
