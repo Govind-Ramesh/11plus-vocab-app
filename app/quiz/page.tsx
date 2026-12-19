@@ -192,7 +192,13 @@ export default function QuizPage() {
   const [saveStatus, setSaveStatus] = useState<string | null>(null);
   const [generatedImageUrl, setGeneratedImageUrl] = useState<string | null>(null);
 
+  // Confirmation modal before stopping early or finishing the vocab quiz
+  const [confirmAction, setConfirmAction] = useState<"stop" | "finish" | null>(
+    null
+  );
+
   const wordInputRef = useRef<HTMLInputElement>(null);
+  const synonymInputRef = useRef<HTMLInputElement>(null);
 
   const speakWord = useCallback((text: string, rate = 0.9) => {
     if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
@@ -225,6 +231,7 @@ export default function QuizPage() {
     ) {
       window.speechSynthesis.cancel();
     }
+    setConfirmAction(null);
     setQuizMode(nextMode);
   }
 
@@ -272,6 +279,7 @@ export default function QuizPage() {
   async function initializeQuiz(forceFresh = false) {
     setLoading(true);
     setError(null);
+    setConfirmAction(null);
     try {
       let saved: SavedQuizSession | null = null;
       if (!forceFresh && typeof window !== "undefined") {
@@ -420,6 +428,18 @@ export default function QuizPage() {
     partialSynonymMatch,
   ]);
 
+  // Allow Escape to close the confirmation pop-up
+  useEffect(() => {
+    if (!confirmAction) return;
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === "Escape") {
+        setConfirmAction(null);
+      }
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [confirmAction]);
+
   const modeSwitcher = (
     <div className="mx-auto mb-6 flex max-w-xl rounded-2xl border border-slate-200 bg-white p-1.5 shadow-sm">
       <button
@@ -477,6 +497,21 @@ export default function QuizPage() {
   }
 
   const currentCard = deck[currentIndex];
+
+  function handleFormKeyDown(e: React.KeyboardEvent<HTMLFormElement>) {
+    if (e.key !== "Enter") return;
+    const target = e.target;
+    if (
+      target instanceof HTMLInputElement &&
+      target.type !== "submit" &&
+      target.type !== "button"
+    ) {
+      e.preventDefault();
+      if (target.id === "word-input") {
+        synonymInputRef.current?.focus();
+      }
+    }
+  }
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -577,8 +612,10 @@ export default function QuizPage() {
     setRestoredSession(false);
     const nextIdx = currentIndex + 1;
     if (nextIdx >= deck.length) {
-      setQuizFinished(true);
-      saveSessionScore(score, answeredCount);
+      if (typeof window !== "undefined" && "speechSynthesis" in window) {
+        window.speechSynthesis.cancel();
+      }
+      setConfirmAction("finish");
     } else {
       setCurrentIndex(nextIdx);
       resetQuestionState();
@@ -590,11 +627,20 @@ export default function QuizPage() {
     if (typeof window !== "undefined" && "speechSynthesis" in window) {
       window.speechSynthesis.cancel();
     }
+    setConfirmAction("stop");
+  }
+
+  function executeFinishQuiz() {
+    setConfirmAction(null);
+    if (typeof window !== "undefined" && "speechSynthesis" in window) {
+      window.speechSynthesis.cancel();
+    }
     setQuizFinished(true);
     saveSessionScore(score, answeredCount);
   }
 
   function handleCloseScoreCard() {
+    setConfirmAction(null);
     if (typeof window !== "undefined") {
       window.localStorage.removeItem(SESSION_STORAGE_KEY);
     }
@@ -747,7 +793,6 @@ export default function QuizPage() {
               <button
                 type="button"
                 onClick={handleCloseScoreCard}
-                autoFocus
                 className="rounded-xl bg-indigo-600 px-6 py-3.5 text-base font-bold text-white shadow-sm transition hover:bg-indigo-700"
               >
                 Close &amp; Start Fresh Quiz
@@ -773,6 +818,10 @@ export default function QuizPage() {
   }
 
   const activeImageUrl = generatedImageUrl || currentCard.image_url;
+  const remainingWords = Math.max(0, deck.length - answeredCount);
+  const hasUncheckedDraft =
+    !submitted &&
+    (typedWord.trim().length > 0 || typedSynonym.trim().length > 0);
 
   return (
     <main className="mx-auto max-w-2xl p-4 sm:p-8">
@@ -866,7 +915,11 @@ export default function QuizPage() {
         </div>
 
         {/* Answer Form */}
-        <form onSubmit={handleSubmit} className="mt-6 space-y-4">
+        <form
+          onSubmit={handleSubmit}
+          onKeyDown={handleFormKeyDown}
+          className="mt-6 space-y-4"
+        >
           <div>
             <label
               htmlFor="word-input"
@@ -899,6 +952,7 @@ export default function QuizPage() {
             </label>
             <input
               id="synonym-input"
+              ref={synonymInputRef}
               type="text"
               autoComplete="off"
               disabled={submitted}
@@ -911,12 +965,17 @@ export default function QuizPage() {
           </div>
 
           {!submitted && (
-            <button
-              type="submit"
-              className="mt-2 w-full rounded-xl bg-indigo-600 py-3.5 text-base font-bold text-white shadow-sm transition hover:bg-indigo-700"
-            >
-              Check Answer
-            </button>
+            <div className="space-y-2 pt-1">
+              <button
+                type="submit"
+                className="w-full rounded-xl bg-indigo-600 py-3.5 text-base font-bold text-white shadow-sm transition hover:bg-indigo-700"
+              >
+                Check Answer
+              </button>
+              <p className="text-center text-xs text-slate-500">
+                Pressing Enter moves to the synonym box and won&apos;t submit your answer.
+              </p>
+            </div>
           )}
         </form>
 
@@ -998,7 +1057,6 @@ export default function QuizPage() {
             <button
               type="button"
               onClick={handleNext}
-              autoFocus
               className="w-full rounded-xl bg-slate-900 py-3.5 text-base font-bold text-white shadow-sm transition hover:bg-slate-800"
             >
               {currentIndex + 1 >= deck.length
@@ -1010,6 +1068,110 @@ export default function QuizPage() {
           </div>
         )}
       </div>
+
+      {/* Confirm Stop / Finish Pop-up */}
+      {confirmAction && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-sm"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="vocab-submit-confirm-title"
+          onClick={() => setConfirmAction(null)}
+        >
+          <div
+            className="w-full max-w-md rounded-3xl border border-slate-200 bg-white p-6 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {remainingWords > 0 ? (
+              <>
+                <span className="inline-block rounded-full bg-amber-100 px-3 py-1 text-xs font-extrabold uppercase tracking-wider text-amber-800">
+                  Wait — Stop Early?
+                </span>
+                <h3
+                  id="vocab-submit-confirm-title"
+                  className="mt-3 text-xl font-extrabold text-slate-900"
+                >
+                  You still have {remainingWords}{" "}
+                  {remainingWords === 1 ? "word" : "words"} left!
+                </h3>
+                <p className="mt-2 text-sm text-slate-600">
+                  {answeredCount === 0 ? (
+                    <>
+                      You haven&apos;t checked any words yet. If you stop now,
+                      this session ends without saving a score.
+                    </>
+                  ) : (
+                    <>
+                      You&apos;ve checked <strong>{answeredCount}</strong> of{" "}
+                      <strong>{deck.length}</strong> words. Stopping now ends
+                      this round and saves your progress so far.
+                    </>
+                  )}
+                </p>
+
+                {hasUncheckedDraft && (
+                  <div className="mt-3 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs font-bold text-amber-900">
+                    Word {currentIndex + 1} has a typed answer that hasn&apos;t
+                    been checked yet.
+                  </div>
+                )}
+
+                <div className="mt-5 flex flex-col-reverse gap-2.5 sm:flex-row sm:justify-end">
+                  <button
+                    type="button"
+                    onClick={executeFinishQuiz}
+                    className="rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-sm font-bold text-slate-700 transition hover:bg-slate-50"
+                  >
+                    {isParent ? "Stop & See Score" : "Stop & Finish"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmAction(null)}
+                    className="rounded-xl bg-indigo-600 px-5 py-2.5 text-sm font-extrabold text-white shadow-sm transition hover:bg-indigo-700"
+                  >
+                    Keep Practising
+                  </button>
+                </div>
+              </>
+            ) : (
+              <>
+                <span className="inline-block rounded-full bg-emerald-100 px-3 py-1 text-xs font-extrabold uppercase tracking-wider text-emerald-800">
+                  Ready to Finish
+                </span>
+                <h3
+                  id="vocab-submit-confirm-title"
+                  className="mt-3 text-xl font-extrabold text-slate-900"
+                >
+                  {isParent
+                    ? "Finish quiz and view your score?"
+                    : "Finish your vocabulary quiz?"}
+                </h3>
+                <p className="mt-2 text-sm text-slate-600">
+                  You&apos;ve completed all <strong>{answeredCount}</strong>{" "}
+                  words in this deck. Once you finish, this round will be saved.
+                </p>
+
+                <div className="mt-5 flex flex-col-reverse gap-2.5 sm:flex-row sm:justify-end">
+                  <button
+                    type="button"
+                    onClick={() => setConfirmAction(null)}
+                    className="rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-sm font-bold text-slate-700 transition hover:bg-slate-50"
+                  >
+                    Stay &amp; Review
+                  </button>
+                  <button
+                    type="button"
+                    onClick={executeFinishQuiz}
+                    className="rounded-xl bg-indigo-600 px-5 py-2.5 text-sm font-extrabold text-white shadow-sm transition hover:bg-indigo-700"
+                  >
+                    {isParent ? "Yes, See Final Score ✓" : "Yes, Finish Quiz ✓"}
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+      )}
     </main>
   );
 }

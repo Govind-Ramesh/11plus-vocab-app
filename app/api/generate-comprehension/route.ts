@@ -1,8 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { GoogleGenAI, Type } from "@google/genai";
+import { randomUUID } from "crypto";
 import { generateWithRetry } from "../../../lib/gemini";
 
 export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
 export const maxDuration = 60;
 
 const comprehensionSchema = {
@@ -137,27 +139,116 @@ You are an expert UK 11+ and KS2 English comprehension author.
 Create a BRAND-NEW, original reading comprehension passage (320-450 words) for a 10-11 year old student, plus a 12-question comprehension paper modeled strictly on UK 11+ / KS2 Challenge 1, 2, 3 worksheets.
 
 Passage Formatting Rules:
-- If 'non-fiction': Write 4-5 informative paragraphs with clear section subheadings prefixed by '## ' (e.g. '## Early Life').
+- If 'non-fiction': Write 4-5 informative paragraphs with clear section subheadings prefixed by '## ' (matching the actual sections of the topic).
 - If 'fiction': Write a vivid narrative scene with strong verbs, adjectives, and figurative language, plus 2-3 glossary terms for specialized words.
 - If 'poetry': Write 4-6 rhyming/rhythmic stanzas separated by '\\n\\n' using similes, personification, and rich imagery.
 
 Question Paper Structure (4 questions per Challenge, 12 questions total):
 - Challenge 1 (Literal Retrieval & Vocabulary — 1 mark each):
-  * Q1: 'find_and_copy' — literal fact retrieval from the text.
-  * Q2: 'mcq' — "Which of these words is closest in meaning to '...' in this sentence?" with 4 options.
-  * Q3: 'find_and_copy' — "Find and copy a word or phrase that shows..."
-  * Q4: 'find_and_copy' — direct detail or reference question.
+  - Q1: 'find_and_copy' — literal fact retrieval from the text.
+  - Q2: 'mcq' — "Which of these words is closest in meaning to '...' in this sentence?" with 4 options.
+  - Q3: 'find_and_copy' — "Find and copy a word or phrase that shows..."
+  - Q4: 'find_and_copy' — direct detail or reference question.
 - Challenge 2 (Inference, Evidence & Figurative Language — 1-2 marks each):
-  * Q1: 'short_answer' (1 mark) — inference question referencing a specific paragraph/heading.
-  * Q2: 'short_answer' (2 marks) — explain the meaning of a figurative phrase or word choice in context.
-  * Q3: 'find_and_copy' (1 mark) — "Find and copy another word in the text that means the same as..."
-  * Q4: 'short_answer' (2 marks) — evidence-backed inference ("Why do you think... Give evidence from the text.").
+  - Q1: 'short_answer' (1 mark) — inference question referencing a specific paragraph/heading.
+  - Q2: 'short_answer' (2 marks) — explain the meaning of a figurative phrase or word choice in context.
+  - Q3: 'find_and_copy' (1 mark) — "Find and copy another word in the text that means the same as..."
+  - Q4: 'short_answer' (2 marks) — evidence-backed inference ("Why do you think... Give evidence from the text.").
 - Challenge 3 (Deep Inference, True/False & Prediction — 1-2 marks each):
-  * Q1: 'true_false' (2 marks) — 4 statements testing careful reading (mix of true and false).
-  * Q2: 'short_answer' (2 marks) — character trait or author/poet intent ("What does this tell you about...").
-  * Q3: 'short_answer' (1 mark) — overall theme, summary, or lasting impact.
-  * Q4: 'short_answer' (2 marks) — open-ended prediction or personal evaluation ("What do you think might happen next? Give a reason based on the text.").
+  - Q1: 'true_false' (2 marks) — 4 statements testing careful reading (mix of true and false).
+  - Q2: 'short_answer' (2 marks) — character trait or author/poet intent ("What does this tell you about...").
+  - Q3: 'short_answer' (1 mark) — overall theme, summary, or lasting impact.
+  - Q4: 'short_answer' (2 marks) — open-ended prediction or personal evaluation ("What do you think might happen next? Give a reason based on the text.").
 `;
+
+const THEME_POOLS: Record<string, string[]> = {
+  fiction: [
+    "a forgotten canal lock keeper's cottage at dusk",
+    "a clockmaker's apprentice discovering a locked brass case",
+    "a windswept Scottish island lighthouse during a power cut",
+    "a school archaeology dig turning up an unexpected Roman coin",
+    "a bustling Victorian railway station on a foggy morning",
+    "an overgrown walled botanical garden behind an old manor",
+    "a mountain rescue dog training day in the Lake District",
+    "a nocturnal market square during a lantern festival",
+    "a riverside boathouse right before an autumn regatta",
+    "a cramped observatory dome watching a rare comet",
+  ],
+  "non-fiction": [
+    "how deep-sea hydrothermal vents support wildlife without sunlight",
+    "the engineering behind Roman aqueducts and arches",
+    "how migrating Arctic terns navigate thousands of miles",
+    "the history of printing presses and how they changed reading",
+    "how honeybees communicate food locations through waggle dances",
+    "how tidal power stations harness ocean currents",
+    "the invention of the marine chronometer for ocean navigation",
+    "how desert plants store water and survive extreme heat",
+    "the Great Fire of London and how city building rules changed",
+    "how suspension bridges handle wind, weight, and motion",
+  ],
+  poetry: [
+    "a winter steam train crossing a snowy stone viaduct",
+    "an empty seaside pier after the summer crowds leave",
+    "a thunderstorm rolling across dry countryside fields",
+    "a spider rebuilding its web after morning frost",
+    "fireflies or streetlamps waking up along a quiet lane",
+    "the shifting shapes of clouds on a breezy April afternoon",
+    "an old harbour wall battered by high tide waves",
+    "a busy beehive humming inside a summer orchard",
+    "fallen chestnut leaves swirling through a town park",
+    "a night sky over quiet hills before sunrise",
+  ],
+};
+
+const ANGLE_POOL = [
+  "focus on sensory details of sound, texture, and light rather than generic visual description",
+  "keep the pace brisk with a clear turning point or surprising discovery midway through",
+  "use fresh, uncommon character names and vivid everyday UK/world vocabulary",
+  "contrast a calm opening with a dramatic or thought-provoking closing paragraph/stanza",
+  "include a subtle clue in the first half that pays off in the final section",
+];
+
+function pickRandom<T>(items: T[]): T {
+  return items[Math.floor(Math.random() * items.length)];
+}
+
+function buildVariationCue(genre: string, hasCustomTopic: boolean): string {
+  const pool = THEME_POOLS[genre] || THEME_POOLS.fiction;
+  const angle = pickRandom(ANGLE_POOL);
+  const lines = [
+    `Variation token: ${randomUUID()}`,
+    `Craft direction: ${angle}.`,
+  ];
+
+  if (!hasCustomTopic) {
+    lines.push(
+      `Suggested fresh subject/setting (adapt creatively or invent an equally distinct one): ${pickRandom(
+        pool
+      )}.`
+    );
+  } else {
+    lines.push(
+      `Take a fresh, unexpected angle on the requested topic rather than the most predictable textbook version.`
+    );
+  }
+
+  return lines.join("\n        ");
+}
+
+function sanitizeAvoidList(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter((item): item is string => typeof item === "string" && item.trim().length > 0)
+    .map((item) => item.trim().slice(0, 200))
+    .slice(-25);
+}
+
+function buildAvoidBlock(avoidPassages: string[]): string {
+  if (avoidPassages.length === 0) return "";
+  return `\n        Do NOT repeat, reuse titles from, reuse characters from, or closely mirror any of these recently generated passages:\n        ${avoidPassages
+    .map((p) => `- ${p}`)
+    .join("\n        ")}`;
+}
 
 function cleanJson(rawText: string | undefined) {
   if (!rawText || !rawText.trim()) {
@@ -190,6 +281,16 @@ export async function POST(req: NextRequest) {
       const file = formData.get("file") as File | null;
       const topic = String(formData.get("topic") || "").trim();
 
+      let avoidPassages: string[] = [];
+      const rawAvoid = formData.get("avoidPassages");
+      if (typeof rawAvoid === "string" && rawAvoid.trim()) {
+        try {
+          avoidPassages = sanitizeAvoidList(JSON.parse(rawAvoid));
+        } catch {
+          avoidPassages = [];
+        }
+      }
+
       if (!file) {
         return NextResponse.json(
           { error: "No sample file provided." },
@@ -199,12 +300,18 @@ export async function POST(req: NextRequest) {
 
       const bytes = await file.arrayBuffer();
       const base64Data = Buffer.from(bytes).toString("base64");
+      const variationCue = [
+        `Variation token: ${randomUUID()}`,
+        `Craft direction: ${pickRandom(ANGLE_POOL)}.`,
+      ].join("\n        ");
 
       const sampleGuidedPrompt = `
         ${BASE_BLUEPRINT}
 
         IMPORTANT: Look at the attached sample worksheet to match its exact genre, reading level, tone, and Challenge 1–3 question pattern, then write a COMPLETELY NEW, ORIGINAL passage and NEW questions on a fresh topic. Do NOT copy the passage or questions from the attached file.
         ${topic ? `Use this topic for the new passage: ${topic}` : ""}
+
+        ${variationCue}${buildAvoidBlock(avoidPassages)}
       `;
 
       const response = await generateWithRetry(ai, {
@@ -218,6 +325,7 @@ export async function POST(req: NextRequest) {
           sampleGuidedPrompt,
         ],
         config: {
+          temperature: 1.0,
           responseMimeType: "application/json",
           responseSchema: comprehensionSchema,
         },
@@ -228,6 +336,8 @@ export async function POST(req: NextRequest) {
       const body = await req.json();
       const genre = String(body.genre || "fiction").toLowerCase();
       const topic = String(body.topic || "").trim();
+      const avoidPassages = sanitizeAvoidList(body.avoidPassages);
+      const variationCue = buildVariationCue(genre, Boolean(topic));
 
       const prompt = `
         ${BASE_BLUEPRINT}
@@ -238,11 +348,14 @@ export async function POST(req: NextRequest) {
             ? `Requested Topic / Theme: ${topic}`
             : "Choose an imaginative, age-appropriate topic suitable for UK 11+ preparation."
         }
+
+        ${variationCue}${buildAvoidBlock(avoidPassages)}
       `;
 
       const response = await generateWithRetry(ai, {
         contents: prompt,
         config: {
+          temperature: 1.0,
           responseMimeType: "application/json",
           responseSchema: comprehensionSchema,
         },
@@ -258,12 +371,19 @@ export async function POST(req: NextRequest) {
         )
       : 15;
 
-    return NextResponse.json({
-      item: {
-        ...generatedData,
-        total_marks: totalMarks,
+    return NextResponse.json(
+      {
+        item: {
+          ...generatedData,
+          total_marks: totalMarks,
+        },
       },
-    });
+      {
+        headers: {
+          "Cache-Control": "no-store, max-age=0",
+        },
+      }
+    );
   } catch (err: unknown) {
     console.error("Comprehension generation error:", err);
     const message =

@@ -1,8 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { GoogleGenAI, Type } from "@google/genai";
+import { randomUUID } from "crypto";
 import { generateWithRetry } from "../../../lib/gemini";
 
 export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
 export const maxDuration = 60;
 
 interface TopicInput {
@@ -18,11 +20,12 @@ const mathsPaperSchema = {
   properties: {
     paper_title: {
       type: Type.STRING,
-      description: "Short title for the practice paper, e.g., '11+ Mixed Arithmetic & BODMAS Drill'",
+      description:
+        "Short varied title for this specific practice paper (include a drill style or set label).",
     },
     questions: {
       type: Type.ARRAY,
-      description: "List of generated 11+ maths questions.",
+      description: "List of newly generated, unique 11+ maths questions.",
       items: {
         type: Type.OBJECT,
         properties: {
@@ -32,7 +35,8 @@ const mathsPaperSchema = {
           },
           topic_id: {
             type: Type.STRING,
-            description: "The exact 'id' of the matching topic from the provided topic list (or 'custom' if from an uploaded file).",
+            description:
+              "The exact 'id' of the matching topic from the provided topic list (or 'custom' if from an uploaded file).",
           },
           topic_name: {
             type: Type.STRING,
@@ -40,21 +44,23 @@ const mathsPaperSchema = {
           },
           section_label: {
             type: Type.STRING,
-            description: "Short tag like 'Quick-Fire Arithmetic', 'Section B: Brackets', or 'Section D: Challenge'.",
+            description:
+              "Short section tag describing the difficulty or question style.",
           },
           prompt: {
             type: Type.STRING,
             description:
-              "The exact maths question using clean Unicode symbols (×, ÷, −, ², □) and 'a/b' for fractions.",
+              "The maths question using clean Unicode symbols (×, ÷, −, ², □) and 'a/b' for fractions.",
           },
           hint: {
             type: Type.STRING,
-            description: "Short 1-sentence method tip (only shown after submission or if requested).",
+            description:
+              "Short 1-sentence method tip (without giving away the final number).",
           },
           correct_answer: {
             type: Type.STRING,
             description:
-              "Clean canonical answer (e.g. '756', '36', '13/14', '3/16', '5', '12'). For fractions, provide simplest form.",
+              "Clean canonical answer as a plain integer, decimal, or simplest-form 'a/b' fraction.",
           },
           step_by_step: {
             type: Type.STRING,
@@ -77,6 +83,48 @@ const mathsPaperSchema = {
   },
   required: ["paper_title", "questions"],
 };
+
+function shuffleArray<T>(items: T[]): T[] {
+  const copy = [...items];
+  for (let i = copy.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [copy[i], copy[j]] = [copy[j], copy[i]];
+  }
+  return copy;
+}
+
+function buildVariationCue(): string {
+  const denominatorPool = [3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
+  const basePool = [3, 4, 5, 6, 7, 8, 9, 11, 12];
+  const bandPool = [
+    "favour numbers ending in 3, 4, 6, 7, 8, or 9 rather than round tens",
+    "mix medium two-digit numbers with occasional larger three-digit values",
+    "use fresh prime-factor and odd/even combinations rather than textbook multiples",
+    "vary question structures across direct calculations, reverse missing-box sums, and short word problems",
+  ];
+
+  const pickedDens = shuffleArray(denominatorPool).slice(0, 4).join(", ");
+  const pickedBases = shuffleArray(basePool).slice(0, 3).join(", ");
+  const pickedBand = bandPool[Math.floor(Math.random() * bandPool.length)];
+  const randomRangeMin = 15 + Math.floor(Math.random() * 40);
+  const randomRangeMax = 140 + Math.floor(Math.random() * 350);
+
+  return [
+    `Variation token: ${randomUUID()}`,
+    `Number style: ${pickedBand}.`,
+    `Preferred starting range for arithmetic terms: roughly ${randomRangeMin}–${randomRangeMax} (scaled down where needed for clean mental division, fractions, or squares).`,
+    `If Fractions are included, draw denominators mainly from: ${pickedDens}.`,
+    `If Squares or BODMAS with powers are included, draw squared bases mainly from: ${pickedBases}.`,
+  ].join("\n        ");
+}
+
+function sanitizeAvoidList(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter((q): q is string => typeof q === "string" && q.trim().length > 0)
+    .map((q) => q.trim().slice(0, 180))
+    .slice(-35);
+}
 
 function cleanJson(rawText: string | undefined) {
   if (!rawText || !rawText.trim()) {
@@ -102,27 +150,53 @@ export async function POST(req: NextRequest) {
 
     const ai = new GoogleGenAI({ apiKey });
     const contentType = req.headers.get("content-type") || "";
+    const variationCue = buildVariationCue();
     let generatedData;
 
     // Optional: Upload a sample trainer worksheet to generate a fresh paper matching its style
     if (contentType.includes("multipart/form-data")) {
       const formData = await req.formData();
       const file = formData.get("file") as File | null;
-      const questionCount = Math.min(20, Math.max(5, Number(formData.get("questionCount")) || 12));
+      const questionCount = Math.min(
+        20,
+        Math.max(5, Number(formData.get("questionCount")) || 12)
+      );
+
+      let avoidQuestions: string[] = [];
+      const rawAvoid = formData.get("avoidQuestions");
+      if (typeof rawAvoid === "string" && rawAvoid.trim()) {
+        try {
+          avoidQuestions = sanitizeAvoidList(JSON.parse(rawAvoid));
+        } catch {
+          avoidQuestions = [];
+        }
+      }
 
       if (!file) {
-        return NextResponse.json({ error: "No sample file uploaded." }, { status: 400 });
+        return NextResponse.json(
+          { error: "No sample file uploaded." },
+          { status: 400 }
+        );
       }
 
       const bytes = await file.arrayBuffer();
       const base64Data = Buffer.from(bytes).toString("base64");
 
+      const avoidBlock =
+        avoidQuestions.length > 0
+          ? `\n        Do NOT repeat or closely imitate any of these recently asked questions:\n        ${avoidQuestions
+              .map((q) => `- ${q}`)
+              .join("\n        ")}`
+          : "";
+
       const filePrompt = `
         You are an expert UK 11+ Mathematics tutor for 10–11 year old students.
-        Inspect the attached sample worksheet to understand its exact problem types, difficulty level, and layout (e.g., BODMAS sections, missing-box equations, fractions, ratios, column arithmetic).
-        Generate a BRAND-NEW ${questionCount}-question practice paper with fresh numbers and new problems matching that style. Do NOT copy the exact numbers from the sheet.
+        Inspect the attached sample worksheet to understand its problem types, difficulty level, and layout (e.g., BODMAS sections, missing-box equations, fractions, ratios, column arithmetic).
+        Generate a BRAND-NEW ${questionCount}-question practice paper with completely fresh numbers and new problems matching that style. Do NOT copy numbers from the worksheet.
         Use clean Unicode math symbols (×, ÷, −, ², □) and write fractions as "a/b" in simplest form for 'correct_answer'.
         Set 'topic_id' to "custom" for all questions.
+
+        ${variationCue}${avoidBlock}
       `;
 
       const response = await generateWithRetry(ai, {
@@ -136,6 +210,7 @@ export async function POST(req: NextRequest) {
           filePrompt,
         ],
         config: {
+          temperature: 1.0,
           responseMimeType: "application/json",
           responseSchema: mathsPaperSchema,
         },
@@ -146,7 +221,11 @@ export async function POST(req: NextRequest) {
       // Generate a combined mixed-topic paper from active Supabase math_topics
       const body = await req.json();
       const topics: TopicInput[] = Array.isArray(body.topics) ? body.topics : [];
-      const questionCount = Math.min(20, Math.max(5, Number(body.questionCount) || 12));
+      const questionCount = Math.min(
+        20,
+        Math.max(5, Number(body.questionCount) || 12)
+      );
+      const avoidQuestions = sanitizeAvoidList(body.avoidQuestions);
 
       if (topics.length === 0) {
         return NextResponse.json(
@@ -155,7 +234,9 @@ export async function POST(req: NextRequest) {
         );
       }
 
-      const topicSummary = topics
+      // Shuffle topic order on every request so the model sees a fresh sequence
+      const shuffledTopics = shuffleArray(topics);
+      const topicSummary = shuffledTopics
         .map(
           (t) =>
             `- id: "${t.id}" | Topic: "${t.topic_name}" | Priority Weight (missed count): ${
@@ -164,23 +245,34 @@ export async function POST(req: NextRequest) {
         )
         .join("\n");
 
+      const avoidBlock =
+        avoidQuestions.length > 0
+          ? `\n        Do NOT reuse, repeat, or make minor digit tweaks to any of these recently asked questions:\n        ${avoidQuestions
+              .map((q) => `- ${q}`)
+              .join("\n        ")}`
+          : "";
+
       const prompt = `
-        You are an expert UK 11+ Mathematics tutor creating a ${questionCount}-question mixed practice paper for a 10–11 year old student.
+        You are an expert UK 11+ Mathematics tutor creating a brand-new ${questionCount}-question mixed practice paper for a 10–11 year old student.
 
         Combine ALL of the following selected topics into one well-paced paper. Give extra questions (2–3 questions) to topics with higher Priority Weight (missed count > 0), and at least 1 question to every selected topic:
         ${topicSummary}
 
+        ${variationCue}${avoidBlock}
+
         Strict Rules:
         1. Every question MUST return the exact matching 'topic_id' from the list above.
-        2. Use clean Unicode symbols: ×, ÷, −, ², and □ for missing boxes/digits (e.g., "19 × 2 = 20 + 10 + □", "87□ − 128 = 747", "7 : 3 = 28 : □").
-        3. For BODMAS questions, include left-to-right traps (e.g., "20 − 12 ÷ 4 + 3") and squared numbers (e.g., "6² + 4 × 5 − 8") when those topics are active.
-        4. Make sure every division produces a clean whole number (unless the topic is Fractions) and every fraction answer is written in simplest "a/b" form (e.g., "3/16", "13/14").
-        5. Double-check all arithmetic so 'correct_answer' and 'step_by_step' are 100% mathematically accurate.
+        2. Every question in this paper must use completely distinct numbers and structures from the other questions and from the avoided list above.
+        3. Use clean Unicode symbols: ×, ÷, −, ², and □ for missing boxes/digits (for example: two-step missing-box balancing equations, column arithmetic with one missing digit □, or equivalent ratios with one missing value □). Invent brand-new numbers each time.
+        4. For BODMAS questions, include left-to-right order-of-operations traps (division or multiplication placed after subtraction/addition) and squared numbers combined with multiplication and addition/subtraction when those topics are active.
+        5. Make sure every division produces a clean whole number (unless the topic is Fractions) and every fraction answer is written in simplest "a/b" form.
+        6. Double-check all arithmetic so 'correct_answer' and 'step_by_step' are 100% mathematically accurate.
       `;
 
       const response = await generateWithRetry(ai, {
         contents: prompt,
         config: {
+          temperature: 1.0,
           responseMimeType: "application/json",
           responseSchema: mathsPaperSchema,
         },
@@ -189,9 +281,14 @@ export async function POST(req: NextRequest) {
       generatedData = cleanJson(response.text);
     }
 
-    return NextResponse.json({
-      paper: generatedData,
-    });
+    return NextResponse.json(
+      { paper: generatedData },
+      {
+        headers: {
+          "Cache-Control": "no-store, max-age=0",
+        },
+      }
+    );
   } catch (err: unknown) {
     console.error("Maths paper generation error:", err);
     const message =

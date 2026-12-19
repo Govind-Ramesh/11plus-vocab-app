@@ -6,6 +6,8 @@ import { supabase } from "../../lib/supabase";
 import { useParentAuth } from "../../components/ParentAuthProvider";
 
 const MATHS_SESSION_KEY = "11plus_maths_active_session_v1";
+const MATHS_HISTORY_KEY = "11plus_maths_recent_prompts_v1";
+const MAX_RECENT_PROMPTS = 35;
 
 interface MathTopic {
   id: string;
@@ -44,6 +46,32 @@ interface SavedMathsSession {
   results: Record<string, QuestionCheckResult> | null;
   finalScore: { correct: number; total: number } | null;
   scoreSaved: boolean;
+}
+
+function readRecentPrompts(): string[] {
+  if (typeof window === "undefined") return [];
+  try {
+    const raw = window.localStorage.getItem(MATHS_HISTORY_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((p): p is string => typeof p === "string");
+  } catch {
+    return [];
+  }
+}
+
+function recordRecentPrompts(newPrompts: string[]) {
+  if (typeof window === "undefined" || newPrompts.length === 0) return;
+  try {
+    const existing = readRecentPrompts();
+    const merged = Array.from(
+      new Set([...existing, ...newPrompts.map((p) => p.trim()).filter(Boolean)])
+    ).slice(-MAX_RECENT_PROMPTS);
+    window.localStorage.setItem(MATHS_HISTORY_KEY, JSON.stringify(merged));
+  } catch {
+    // Ignore storage quota errors
+  }
 }
 
 function gcd(a: number, b: number): number {
@@ -197,23 +225,25 @@ export default function MathsQuiz() {
   const [scoreSaved, setScoreSaved] = useState(false);
   const [saveStatus, setSaveStatus] = useState<string | null>(null);
 
-  // Load topics from Supabase & restore any in-progress maths paper
+  // Confirmation modal before marking
+  const [showSubmitConfirm, setShowSubmitConfirm] = useState(false);
+
+  // Load topics from Supabase & restore only an in-progress (unfinished) paper
   useEffect(() => {
     async function init() {
       try {
         const raw = window.localStorage.getItem(MATHS_SESSION_KEY);
         if (raw) {
           const parsed = JSON.parse(raw) as SavedMathsSession;
-          if (parsed.paper?.questions?.length > 0) {
+          if (parsed.paper?.questions?.length > 0 && !parsed.finalScore) {
             setPaper(parsed.paper);
             setAnswers(parsed.answers || {});
             setWorkingNotes(parsed.workingNotes || {});
             setResults(parsed.results || null);
-            setFinalScore(parsed.finalScore || null);
+            setFinalScore(null);
             setScoreSaved(Boolean(parsed.scoreSaved));
-            if (parsed.scoreSaved) {
-              setSaveStatus("✓ Saved to your Maths Progress Tracker");
-            }
+          } else {
+            window.localStorage.removeItem(MATHS_SESSION_KEY);
           }
         }
       } catch {
@@ -248,9 +278,9 @@ export default function MathsQuiz() {
     init();
   }, []);
 
-  // Keep active paper safe in localStorage
+  // Keep only unfinished active papers safe in localStorage
   useEffect(() => {
-    if (!paper) {
+    if (!paper || finalScore) {
       window.localStorage.removeItem(MATHS_SESSION_KEY);
       return;
     }
@@ -268,6 +298,18 @@ export default function MathsQuiz() {
       // Ignore storage errors
     }
   }, [paper, answers, workingNotes, results, finalScore, scoreSaved]);
+
+  // Allow Escape to close the confirmation pop-up
+  useEffect(() => {
+    if (!showSubmitConfirm) return;
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === "Escape") {
+        setShowSubmitConfirm(false);
+      }
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [showSubmitConfirm]);
 
   function toggleTopic(id: string) {
     setSelectedTopicIds((prev) => {
@@ -291,6 +333,7 @@ export default function MathsQuiz() {
     setFinalScore(null);
     setScoreSaved(false);
     setSaveStatus(null);
+    setShowSubmitConfirm(false);
   }
 
   async function handleAddTopic(e: React.FormEvent) {
@@ -339,20 +382,28 @@ export default function MathsQuiz() {
     setError(null);
 
     try {
+      const avoidQuestions = readRecentPrompts();
+
       const res = await fetch("/api/generate-maths", {
         method: "POST",
+        cache: "no-store",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           topics: activeList,
           questionCount,
+          avoidQuestions,
+          requestId: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
         }),
       });
 
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Failed to generate paper.");
 
+      const nextPaper = data.paper as MathPaper;
+      recordRecentPrompts(nextPaper.questions.map((q) => q.prompt));
+
       clearPaper();
-      setPaper(data.paper as MathPaper);
+      setPaper(nextPaper);
     } catch (err: unknown) {
       setError(
         err instanceof Error ? err.message : "Failed to generate maths paper."
@@ -373,17 +424,22 @@ export default function MathsQuiz() {
       const formData = new FormData();
       formData.append("file", file);
       formData.append("questionCount", String(questionCount));
+      formData.append("avoidQuestions", JSON.stringify(readRecentPrompts()));
 
       const res = await fetch("/api/generate-maths", {
         method: "POST",
+        cache: "no-store",
         body: formData,
       });
 
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Failed to process worksheet.");
 
+      const nextPaper = data.paper as MathPaper;
+      recordRecentPrompts(nextPaper.questions.map((q) => q.prompt));
+
       clearPaper();
-      setPaper(data.paper as MathPaper);
+      setPaper(nextPaper);
     } catch (err: unknown) {
       setError(
         err instanceof Error ? err.message : "Error processing sample worksheet."
@@ -394,9 +450,54 @@ export default function MathsQuiz() {
     }
   }
 
-  async function handleSubmitPaper(e: React.FormEvent) {
+  function handleFormKeyDown(e: React.KeyboardEvent<HTMLFormElement>) {
+    if (e.key !== "Enter") return;
+    const target = e.target;
+    if (
+      target instanceof HTMLInputElement &&
+      target.type !== "submit" &&
+      target.type !== "button"
+    ) {
+      e.preventDefault();
+      if (paper) {
+        const currentId = target.id.replace(/^ans_/, "");
+        const idx = paper.questions.findIndex((q) => q.id === currentId);
+        if (idx >= 0 && idx < paper.questions.length - 1) {
+          const nextEl = document.getElementById(
+            `ans_${paper.questions[idx + 1].id}`
+          );
+          nextEl?.focus();
+          nextEl?.scrollIntoView({ behavior: "smooth", block: "center" });
+        }
+      }
+    }
+  }
+
+  function handleRequestSubmit(e: React.FormEvent) {
     e.preventDefault();
     if (!paper || results) return;
+    setShowSubmitConfirm(true);
+  }
+
+  function handleGoToFirstUnanswered() {
+    setShowSubmitConfirm(false);
+    if (!paper) return;
+    const firstBlank = paper.questions.find(
+      (q) => (answers[q.id] || "").trim().length === 0
+    );
+    if (!firstBlank) return;
+
+    requestAnimationFrame(() => {
+      const card = document.getElementById(`question_${firstBlank.id}`);
+      const input = document.getElementById(`ans_${firstBlank.id}`);
+      card?.scrollIntoView({ behavior: "smooth", block: "center" });
+      input?.focus({ preventScroll: true });
+    });
+  }
+
+  async function executeSubmitPaper() {
+    if (!paper || results) return;
+    setShowSubmitConfirm(false);
 
     const checkedMap: Record<string, QuestionCheckResult> = {};
     let correctTotal = 0;
@@ -418,6 +519,7 @@ export default function MathsQuiz() {
 
     setResults(checkedMap);
     setFinalScore({ correct: correctTotal, total: paper.questions.length });
+    recordRecentPrompts(paper.questions.map((q) => q.prompt));
 
     for (const [topicId, delta] of topicDelta.entries()) {
       const existing = topics.find((t) => t.id === topicId);
@@ -469,6 +571,16 @@ export default function MathsQuiz() {
       </div>
     );
   }
+
+  const unansweredLabels = paper
+    ? paper.questions
+        .map((q, idx) =>
+          (answers[q.id] || "").trim().length === 0 ? `Q${idx + 1}` : null
+        )
+        .filter((label): label is string => label !== null)
+    : [];
+  const totalQuestions = paper ? paper.questions.length : 0;
+  const answeredCount = totalQuestions - unansweredLabels.length;
 
   return (
     <div className="space-y-6">
@@ -737,7 +849,11 @@ export default function MathsQuiz() {
           )}
 
           {/* Questions List */}
-          <form onSubmit={handleSubmitPaper} className="space-y-4">
+          <form
+            onSubmit={handleRequestSubmit}
+            onKeyDown={handleFormKeyDown}
+            className="space-y-4"
+          >
             {paper.questions.map((q, idx) => {
               const res = results?.[q.id];
               const showScratch = Boolean(openWorking[q.id]);
@@ -745,6 +861,7 @@ export default function MathsQuiz() {
               return (
                 <div
                   key={q.id}
+                  id={`question_${q.id}`}
                   className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm"
                 >
                   <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
@@ -842,14 +959,109 @@ export default function MathsQuiz() {
             })}
 
             {!results && (
-              <button
-                type="submit"
-                className="w-full rounded-2xl bg-indigo-600 py-4 text-base font-extrabold text-white shadow-md transition hover:bg-indigo-700"
-              >
-                Mark My Maths Paper ✓
-              </button>
+              <div className="space-y-2">
+                <button
+                  type="submit"
+                  className="w-full rounded-2xl bg-indigo-600 py-4 text-base font-extrabold text-white shadow-md transition hover:bg-indigo-700"
+                >
+                  Mark My Maths Paper ✓
+                </button>
+                <p className="text-center text-xs text-slate-500">
+                  Pressing Enter moves to the next question — you will always be asked to confirm before marking.
+                </p>
+              </div>
             )}
           </form>
+        </div>
+      )}
+
+      {/* Confirm Submit Pop-up */}
+      {showSubmitConfirm && paper && !results && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="maths-submit-confirm-title"
+          onClick={() => setShowSubmitConfirm(false)}
+        >
+          <div
+            className="w-full max-w-md rounded-3xl border border-slate-200 bg-white p-6 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {unansweredLabels.length > 0 ? (
+              <>
+                <span className="inline-block rounded-full bg-amber-100 px-3 py-1 text-xs font-extrabold uppercase tracking-wider text-amber-800">
+                  Wait — Check Before Submitting
+                </span>
+                <h3
+                  id="maths-submit-confirm-title"
+                  className="mt-3 text-xl font-extrabold text-slate-900"
+                >
+                  You still have {unansweredLabels.length} unanswered{" "}
+                  {unansweredLabels.length === 1 ? "question" : "questions"}!
+                </h3>
+                <p className="mt-2 text-sm text-slate-600">
+                  You&apos;ve answered <strong>{answeredCount}</strong> of{" "}
+                  <strong>{totalQuestions}</strong> questions. Any blank
+                  questions will be marked incorrect if you submit now.
+                </p>
+                <div className="mt-3 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs font-bold text-amber-900">
+                  Blank: {unansweredLabels.join(", ")}
+                </div>
+
+                <div className="mt-5 flex flex-col-reverse gap-2.5 sm:flex-row sm:justify-end">
+                  <button
+                    type="button"
+                    onClick={executeSubmitPaper}
+                    className="rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-sm font-bold text-slate-700 transition hover:bg-slate-50"
+                  >
+                    Submit Anyway
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleGoToFirstUnanswered}
+                    className="rounded-xl bg-indigo-600 px-5 py-2.5 text-sm font-extrabold text-white shadow-sm transition hover:bg-indigo-700"
+                  >
+                    Go Back &amp; Finish
+                  </button>
+                </div>
+              </>
+            ) : (
+              <>
+                <span className="inline-block rounded-full bg-emerald-100 px-3 py-1 text-xs font-extrabold uppercase tracking-wider text-emerald-800">
+                  Ready to Mark
+                </span>
+                <h3
+                  id="maths-submit-confirm-title"
+                  className="mt-3 text-xl font-extrabold text-slate-900"
+                >
+                  Submit your maths paper?
+                </h3>
+                <p className="mt-2 text-sm text-slate-600">
+                  You&apos;ve answered all <strong>{totalQuestions}</strong>{" "}
+                  questions. Once you submit, you won&apos;t be able to change
+                  your answers.
+                </p>
+
+                <div className="mt-5 flex flex-col-reverse gap-2.5 sm:flex-row sm:justify-end">
+                  <button
+                    type="button"
+                    onClick={() => setShowSubmitConfirm(false)}
+                    className="rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-sm font-bold text-slate-700 transition hover:bg-slate-50"
+                  >
+                    Keep Checking
+                  </button>
+                  <button
+                    type="button"
+                    onClick={executeSubmitPaper}
+                    className="rounded-xl bg-indigo-600 px-5 py-2.5 text-sm font-extrabold text-white shadow-sm transition hover:bg-indigo-700"
+                  >
+                    Yes, Mark My Paper ✓
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
         </div>
       )}
     </div>

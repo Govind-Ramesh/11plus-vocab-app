@@ -6,6 +6,8 @@ import { supabase } from "../../lib/supabase";
 import { useParentAuth } from "../../components/ParentAuthProvider";
 
 const COMP_SESSION_KEY = "11plus_comp_active_session_v1";
+const COMP_HISTORY_KEY = "11plus_comp_recent_passages_v1";
+const MAX_RECENT_PASSAGES = 25;
 
 interface GlossaryItem {
   term: string;
@@ -50,6 +52,44 @@ interface SavedCompSession {
   scoreSaved: boolean;
 }
 
+function buildPassageSignature(p: OnTheFlyPassage): string {
+  const firstLine = (p.passage || "")
+    .replace(/^##\s+/gm, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 80);
+  return firstLine
+    ? `${p.title} (${p.genre}) — "${firstLine}"`
+    : `${p.title} (${p.genre})`;
+}
+
+function readRecentPassages(): string[] {
+  if (typeof window === "undefined") return [];
+  try {
+    const raw = window.localStorage.getItem(COMP_HISTORY_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((item): item is string => typeof item === "string");
+  } catch {
+    return [];
+  }
+}
+
+function recordRecentPassage(p: OnTheFlyPassage) {
+  if (typeof window === "undefined" || !p?.title) return;
+  try {
+    const signature = buildPassageSignature(p);
+    const existing = readRecentPassages();
+    const merged = Array.from(new Set([...existing, signature])).slice(
+      -MAX_RECENT_PASSAGES
+    );
+    window.localStorage.setItem(COMP_HISTORY_KEY, JSON.stringify(merged));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
 export default function ComprehensionQuiz() {
   const { isParent } = useParentAuth();
   const [activePassage, setActivePassage] = useState<OnTheFlyPassage | null>(
@@ -82,21 +122,24 @@ export default function ComprehensionQuiz() {
   const [scoreSaved, setScoreSaved] = useState(false);
   const [saveMessage, setSaveMessage] = useState<string | null>(null);
 
-  // Restore in-progress on-the-fly comprehension if browser refreshed mid-test
+  // Restore only an in-progress (unmarked) comprehension if browser refreshed mid-test
   useEffect(() => {
     try {
       const raw = window.localStorage.getItem(COMP_SESSION_KEY);
       if (raw) {
         const parsed = JSON.parse(raw) as SavedCompSession;
-        if (parsed.activePassage?.passage && parsed.activePassage?.questions) {
+        if (
+          parsed.activePassage?.passage &&
+          parsed.activePassage?.questions &&
+          !parsed.finalScore
+        ) {
           setActivePassage(parsed.activePassage);
           setUserAnswers(parsed.userAnswers || {});
           setGradeResults(parsed.gradeResults || null);
-          setFinalScore(parsed.finalScore || null);
+          setFinalScore(null);
           setScoreSaved(Boolean(parsed.scoreSaved));
-          if (parsed.scoreSaved) {
-            setSaveMessage("✓ Saved to your Comprehension Progress Tracker");
-          }
+        } else {
+          window.localStorage.removeItem(COMP_SESSION_KEY);
         }
       }
     } catch {
@@ -106,10 +149,10 @@ export default function ComprehensionQuiz() {
     }
   }, []);
 
-  // Keep active on-the-fly session safe in localStorage during the test
+  // Keep only unfinished on-the-fly sessions safe in localStorage during the test
   useEffect(() => {
     if (!hydrated) return;
-    if (!activePassage) {
+    if (!activePassage || finalScore) {
       window.localStorage.removeItem(COMP_SESSION_KEY);
       return;
     }
@@ -147,10 +190,13 @@ export default function ComprehensionQuiz() {
     try {
       const res = await fetch("/api/generate-comprehension", {
         method: "POST",
+        cache: "no-store",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           genre: genGenre,
           topic: genTopic,
+          avoidPassages: readRecentPassages(),
+          requestId: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
         }),
       });
 
@@ -159,13 +205,16 @@ export default function ComprehensionQuiz() {
         throw new Error(data.error || "Failed to generate comprehension.");
       }
 
+      const nextPassage = data.item as OnTheFlyPassage;
+      recordRecentPassage(nextPassage);
+
       setUserAnswers({});
       setGradeResults(null);
       setFinalScore(null);
       setScoreSaved(false);
       setSaveMessage(null);
       setMobileShowPassage(true);
-      setActivePassage(data.item as OnTheFlyPassage);
+      setActivePassage(nextPassage);
     } catch (err: unknown) {
       setError(
         err instanceof Error ? err.message : "Error generating comprehension."
@@ -190,9 +239,15 @@ export default function ComprehensionQuiz() {
       if (genTopic.trim()) {
         formData.append("topic", genTopic.trim());
       }
+      formData.append("avoidPassages", JSON.stringify(readRecentPassages()));
+      formData.append(
+        "requestId",
+        `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+      );
 
       const res = await fetch("/api/generate-comprehension", {
         method: "POST",
+        cache: "no-store",
         body: formData,
       });
 
@@ -201,13 +256,16 @@ export default function ComprehensionQuiz() {
         throw new Error(data.error || "Failed to generate from sample file.");
       }
 
+      const nextPassage = data.item as OnTheFlyPassage;
+      recordRecentPassage(nextPassage);
+
       setUserAnswers({});
       setGradeResults(null);
       setFinalScore(null);
       setScoreSaved(false);
       setSaveMessage(null);
       setMobileShowPassage(true);
-      setActivePassage(data.item as OnTheFlyPassage);
+      setActivePassage(nextPassage);
     } catch (err: unknown) {
       setError(
         err instanceof Error ? err.message : "Error processing sample file."
@@ -260,6 +318,7 @@ export default function ComprehensionQuiz() {
 
       setGradeResults(data.results);
       setFinalScore({ awarded: data.totalAwarded, max: data.totalMax });
+      recordRecentPassage(activePassage);
 
       // Save ONLY the score to quiz_sessions (never storing the passage or questions)
       if (data.totalMax > 0 && !scoreSaved) {
