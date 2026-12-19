@@ -1,15 +1,11 @@
 "use client";
 
 import { useEffect, useState, useRef, useCallback } from "react";
-import { createClient } from "@supabase/supabase-js";
 import Link from "next/link";
+import { supabase } from "../../lib/supabase";
+import { useParentAuth } from "../../components/ParentAuthProvider";
 import ComprehensionQuiz from "./ComprehensionQuiz";
 import MathsQuiz from "./MathsQuiz";
-
-const supabase = createClient(
-  process.env.NEXT_PUBLIC_SUPABASE_URL!,
-  process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
-);
 
 const SESSION_STORAGE_KEY = "11plus_vocab_quiz_session_v1";
 const PRIORITY_WRONG_LIMIT = 5;
@@ -169,6 +165,7 @@ function HighlightedSentence({
 }
 
 export default function QuizPage() {
+  const { isParent } = useParentAuth();
   const [quizMode, setQuizMode] = useState<"vocab" | "comprehension" | "maths">(
     "vocab"
   );
@@ -538,12 +535,13 @@ export default function QuizPage() {
 
     if (updatedWrongCount !== currentWrongCount) {
       supabase
-        .from("vocabulary_words")
-        .update({ wrong_count: updatedWrongCount })
-        .eq("id", currentCard.id)
-        .then(({ error: updateError }) => {
-          if (updateError) {
-            console.error("Failed to update wrong_count:", updateError.message);
+        .rpc("record_vocab_attempt", {
+          p_word_id: currentCard.id,
+          p_is_correct: isFullyRight,
+        })
+        .then(({ error: rpcError }) => {
+          if (rpcError) {
+            console.error("Failed to update wrong_count:", rpcError.message);
           }
         });
     }
@@ -635,14 +633,18 @@ export default function QuizPage() {
         <div className="rounded-2xl border border-slate-200 bg-white p-8 shadow-sm">
           <h1 className="text-xl font-bold text-slate-900">No vocabulary words yet</h1>
           <p className="mt-2 text-sm text-slate-600">
-            Upload a notebook photo or word list first, or switch to Comprehension or Maths above!
+            {isParent
+              ? "Upload a notebook photo or word list first, or switch to Comprehension or Maths above!"
+              : "Ask a parent to add vocabulary words, or switch to Comprehension or Maths above!"}
           </p>
-          <Link
-            href="/upload"
-            className="mt-5 inline-block rounded-xl bg-indigo-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-indigo-700"
-          >
-            Go to Upload Page
-          </Link>
+          {isParent && (
+            <Link
+              href="/upload"
+              className="mt-5 inline-block rounded-xl bg-indigo-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-indigo-700"
+            >
+              Go to Upload Page
+            </Link>
+          )}
         </div>
       </main>
     );
@@ -661,7 +663,7 @@ export default function QuizPage() {
           <button
             type="button"
             onClick={handleCloseScoreCard}
-            aria-label="Close score card and reset quiz"
+            aria-label="Close card and reset quiz"
             title="Close & Start New Quiz"
             className="absolute right-4 top-4 z-10 flex h-9 w-9 items-center justify-center rounded-full bg-white/25 text-lg font-bold text-white backdrop-blur-sm transition hover:bg-white/40"
           >
@@ -669,66 +671,77 @@ export default function QuizPage() {
           </button>
 
           <div
-            className={`bg-gradient-to-r ${result.bannerClass} px-6 py-8 text-center text-white`}
+            className={`bg-gradient-to-r ${
+              isParent ? result.bannerClass : "from-indigo-500 via-purple-500 to-pink-500"
+            } px-6 py-8 text-center text-white`}
           >
             <div className="mx-auto flex h-20 w-20 items-center justify-center rounded-full bg-white/20 text-5xl shadow-inner backdrop-blur-sm">
-              {result.badge}
+              {isParent ? result.badge : "🎉"}
             </div>
             <p className="mt-3 text-xs font-extrabold uppercase tracking-widest text-white/90">
-              {completedAll ? "All Questions Completed!" : "Quiz Stopped Early"}
+              {completedAll ? "All Questions Completed!" : "Practice Session Complete"}
             </p>
             <h1 className="mt-1 text-3xl font-extrabold tracking-tight sm:text-4xl">
-              {result.title}
+              {isParent ? result.title : "Brilliant Effort!"}
             </h1>
           </div>
 
           <div className="p-6 text-center sm:p-8">
-            {answeredCount > 0 && (
-              <div
-                className="mb-4 flex justify-center gap-1.5 text-3xl"
-                aria-label={`${result.stars} out of 5 stars`}
-              >
-                {[1, 2, 3, 4, 5].map((starNum) => (
-                  <span
-                    key={starNum}
-                    className={
-                      starNum <= result.stars ? "text-amber-400" : "text-slate-200"
-                    }
-                  >
-                    ★
-                  </span>
-                ))}
-              </div>
-            )}
-
-            <div className="mx-auto inline-flex flex-col items-center rounded-2xl border-2 border-indigo-100 bg-indigo-50/70 px-8 py-4">
-              <span className="text-xs font-bold uppercase tracking-wider text-indigo-600">
-                Your Final Score
-              </span>
-              <div className="mt-1 flex items-baseline gap-2">
-                <span className="text-4xl font-black text-slate-900">
-                  {score} / {answeredCount}
-                </span>
+            {isParent ? (
+              <>
                 {answeredCount > 0 && (
-                  <span className="rounded-full bg-indigo-600 px-2.5 py-0.5 text-sm font-bold text-white">
-                    {percentage}%
-                  </span>
+                  <div
+                    className="mb-4 flex justify-center gap-1.5 text-3xl"
+                    aria-label={`${result.stars} out of 5 stars`}
+                  >
+                    {[1, 2, 3, 4, 5].map((starNum) => (
+                      <span
+                        key={starNum}
+                        className={
+                          starNum <= result.stars ? "text-amber-400" : "text-slate-200"
+                        }
+                      >
+                        ★
+                      </span>
+                    ))}
+                  </div>
                 )}
-              </div>
-              <span className="mt-1 text-xs text-slate-500">
-                Answered {answeredCount} of {deck.length} available words
-              </span>
-            </div>
 
-            {saveStatus && (
-              <p className="mt-3 text-xs font-semibold text-emerald-700">
-                {saveStatus}
+                <div className="mx-auto inline-flex flex-col items-center rounded-2xl border-2 border-indigo-100 bg-indigo-50/70 px-8 py-4">
+                  <span className="text-xs font-bold uppercase tracking-wider text-indigo-600">
+                    Your Final Score
+                  </span>
+                  <div className="mt-1 flex items-baseline gap-2">
+                    <span className="text-4xl font-black text-slate-900">
+                      {score} / {answeredCount}
+                    </span>
+                    {answeredCount > 0 && (
+                      <span className="rounded-full bg-indigo-600 px-2.5 py-0.5 text-sm font-bold text-white">
+                        {percentage}%
+                      </span>
+                    )}
+                  </div>
+                  <span className="mt-1 text-xs text-slate-500">
+                    Answered {answeredCount} of {deck.length} available words
+                  </span>
+                </div>
+
+                {saveStatus && (
+                  <p className="mt-3 text-xs font-semibold text-emerald-700">
+                    {saveStatus}
+                  </p>
+                )}
+
+                <p className="mx-auto mt-4 max-w-md text-base leading-relaxed text-slate-700">
+                  {result.message}
+                </p>
+              </>
+            ) : (
+              <p className="mx-auto mt-2 max-w-md text-base leading-relaxed text-slate-700">
+                Awesome job practising your 11+ vocabulary words! Every round builds
+                stronger spelling and word power.
               </p>
             )}
-
-            <p className="mx-auto mt-4 max-w-md text-base leading-relaxed text-slate-700">
-              {result.message}
-            </p>
 
             <div className="mt-7 flex flex-col justify-center gap-3 sm:flex-row">
               <button
@@ -739,17 +752,19 @@ export default function QuizPage() {
               >
                 Close &amp; Start Fresh Quiz
               </button>
-              <Link
-                href="/progress"
-                onClick={() => {
-                  if (typeof window !== "undefined") {
-                    window.localStorage.removeItem(SESSION_STORAGE_KEY);
-                  }
-                }}
-                className="rounded-xl border border-indigo-200 bg-indigo-50 px-6 py-3.5 text-base font-bold text-indigo-700 transition hover:bg-indigo-100"
-              >
-                View My Progress 📈
-              </Link>
+              {isParent && (
+                <Link
+                  href="/progress"
+                  onClick={() => {
+                    if (typeof window !== "undefined") {
+                      window.localStorage.removeItem(SESSION_STORAGE_KEY);
+                    }
+                  }}
+                  className="rounded-xl border border-indigo-200 bg-indigo-50 px-6 py-3.5 text-base font-bold text-indigo-700 transition hover:bg-indigo-100"
+                >
+                  View My Progress 📈
+                </Link>
+              )}
             </div>
           </div>
         </div>
@@ -763,7 +778,7 @@ export default function QuizPage() {
     <main className="mx-auto max-w-2xl p-4 sm:p-8">
       {modeSwitcher}
 
-      {/* Progress, Score & Stop Test Header */}
+      {/* Progress, Score (Parent Only) & Stop Test Header */}
       <div className="mb-4 flex flex-wrap items-center justify-between gap-2 text-sm font-semibold text-slate-600">
         <div className="flex items-center gap-2">
           <span>
@@ -777,17 +792,19 @@ export default function QuizPage() {
         </div>
 
         <div className="flex items-center gap-2">
-          <span className="rounded-full bg-indigo-50 px-3 py-1 text-indigo-700">
-            Score: {score} / {answeredCount}
-          </span>
+          {isParent && (
+            <span className="rounded-full bg-indigo-50 px-3 py-1 text-indigo-700">
+              Score: {score} / {answeredCount}
+            </span>
+          )}
 
           <button
             type="button"
             onClick={handleStopQuiz}
             className="rounded-full border border-rose-200 bg-rose-50 px-3 py-1 text-xs font-bold text-rose-700 transition hover:bg-rose-100"
-            title="Stop the quiz now and view your score"
+            title={isParent ? "Stop the quiz now and view score" : "Finish practice session"}
           >
-            ⏹ Stop &amp; See Score
+            {isParent ? "⏹ Stop & See Score" : "⏹ Finish Practice"}
           </button>
         </div>
       </div>
@@ -984,7 +1001,11 @@ export default function QuizPage() {
               autoFocus
               className="w-full rounded-xl bg-slate-900 py-3.5 text-base font-bold text-white shadow-sm transition hover:bg-slate-800"
             >
-              {currentIndex + 1 >= deck.length ? "See Final Score →" : "Next Word →"}
+              {currentIndex + 1 >= deck.length
+                ? isParent
+                  ? "See Final Score →"
+                  : "Finish Quiz →"
+                : "Next Word →"}
             </button>
           </div>
         )}

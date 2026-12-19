@@ -1,13 +1,10 @@
 "use client";
 
 import { useEffect, useState, useMemo } from "react";
-import { createClient } from "@supabase/supabase-js";
 import Link from "next/link";
-
-const supabase = createClient(
-  process.env.NEXT_PUBLIC_SUPABASE_URL!,
-  process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
-);
+import { supabase } from "../../lib/supabase";
+import ParentGate from "../../components/ParentGate";
+import ParentMfaPanel from "../../components/ParentMfaPanel";
 
 interface QuizSessionRow {
   id: string;
@@ -89,7 +86,7 @@ function getComparisonEncouragement(
   };
 }
 
-export default function ProgressPage() {
+function ProgressDashboard() {
   const [sessions, setSessions] = useState<QuizSessionRow[]>([]);
   const [selectedSubject, setSelectedSubject] = useState<string>("vocab");
   const [loading, setLoading] = useState(true);
@@ -193,6 +190,11 @@ export default function ProgressPage() {
         >
           Start a Practice Quiz →
         </Link>
+      </div>
+
+      {/* Optional TOTP MFA & Sign Out All Devices */}
+      <div className="mt-5">
+        <ParentMfaPanel />
       </div>
 
       {/* Subject Filter Tabs */}
@@ -538,5 +540,13 @@ export default function ProgressPage() {
         </div>
       )}
     </main>
+  );
+}
+
+export default function ProgressPage() {
+  return (
+    <ParentGate>
+      <ProgressDashboard />
+    </ParentGate>
   );
 }

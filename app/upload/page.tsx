@@ -1,12 +1,9 @@
 "use client";
 
 import { useState } from "react";
-import { createClient } from "@supabase/supabase-js";
-
-const supabase = createClient(
-  process.env.NEXT_PUBLIC_SUPABASE_URL!,
-  process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
-);
+import { supabase } from "../../lib/supabase";
+import ParentGate from "../../components/ParentGate";
+import { useParentAuth } from "../../components/ParentAuthProvider";
 
 interface VocabItem {
   word: string;
@@ -15,11 +12,17 @@ interface VocabItem {
   image_prompt: string;
 }
 
-export default function UploadVocabPage() {
+function UploadVocabContent() {
+  const { session } = useParentAuth();
   const [items, setItems] = useState<VocabItem[]>([]);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
+
+  function getAuthHeaders(): Record<string, string> {
+    if (!session?.access_token) return {};
+    return { Authorization: `Bearer ${session.access_token}` };
+  }
 
   async function handleFileUpload(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
@@ -34,6 +37,7 @@ export default function UploadVocabPage() {
 
       const res = await fetch("/api/extract-vocab", {
         method: "POST",
+        headers: getAuthHeaders(),
         body: formData,
       });
 
@@ -46,7 +50,9 @@ export default function UploadVocabPage() {
       if (!res.ok) throw new Error(data.error || "Extraction failed");
 
       setItems(data.items);
-      setStatusMessage(`Extracted ${data.items.length} words. Review below before saving.`);
+      setStatusMessage(
+        `Extracted ${data.items.length} words. Review below before saving.`
+      );
     } catch (err: unknown) {
       setStatusMessage(err instanceof Error ? err.message : "Error reading file.");
     } finally {
@@ -89,7 +95,10 @@ export default function UploadVocabPage() {
 
       const res = await fetch("/api/generate-image", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          ...getAuthHeaders(),
+        },
         body: JSON.stringify({
           word: target.word,
           image_prompt: target.image_prompt,
@@ -289,5 +298,13 @@ export default function UploadVocabPage() {
         </div>
       )}
     </main>
+  );
+}
+
+export default function UploadVocabPage() {
+  return (
+    <ParentGate>
+      <UploadVocabContent />
+    </ParentGate>
   );
 }

@@ -1,13 +1,9 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { createClient } from "@supabase/supabase-js";
 import Link from "next/link";
-
-const supabase = createClient(
-  process.env.NEXT_PUBLIC_SUPABASE_URL!,
-  process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
-);
+import { supabase } from "../../lib/supabase";
+import { useParentAuth } from "../../components/ParentAuthProvider";
 
 const COMP_SESSION_KEY = "11plus_comp_active_session_v1";
 
@@ -55,6 +51,7 @@ interface SavedCompSession {
 }
 
 export default function ComprehensionQuiz() {
+  const { isParent } = useParentAuth();
   const [activePassage, setActivePassage] = useState<OnTheFlyPassage | null>(
     null
   );
@@ -315,7 +312,9 @@ export default function ComprehensionQuiz() {
               Generate a Fresh Reading Passage
             </h2>
             <p className="mt-1 text-sm text-slate-600">
-              Creates a brand-new passage and Challenge 1, 2 &amp; 3 questions on the fly. Only your score is saved!
+              {isParent
+                ? "Creates a brand-new passage and Challenge 1, 2 & 3 questions on the fly. Only your score is saved!"
+                : "Creates a brand-new passage and Challenge 1, 2 & 3 questions on the fly."}
             </p>
           </div>
 
@@ -378,22 +377,24 @@ export default function ComprehensionQuiz() {
             </button>
           </form>
 
-          {/* Optional: Match Style of a Sample Worksheet File */}
-          <div className="mt-6 border-t border-slate-100 pt-5 text-center">
-            <p className="text-xs font-semibold text-slate-500">
-              Want a brand-new comprehension modeled on a specific worksheet file?
-            </p>
-            <label className="mt-2.5 inline-flex cursor-pointer items-center gap-2 rounded-xl border border-slate-300 bg-slate-50 px-4 py-2 text-xs font-bold text-slate-700 transition hover:bg-slate-100">
-              <span>📄 Upload Sample File to Match Its Pattern</span>
-              <input
-                type="file"
-                accept="application/pdf,image/*"
-                onChange={handleGenerateFromSampleFile}
-                disabled={generating}
-                className="hidden"
-              />
-            </label>
-          </div>
+          {/* Optional: Match Style of a Sample Worksheet File (Parent Only) */}
+          {isParent && (
+            <div className="mt-6 border-t border-slate-100 pt-5 text-center">
+              <p className="text-xs font-semibold text-slate-500">
+                Want a brand-new comprehension modeled on a specific worksheet file?
+              </p>
+              <label className="mt-2.5 inline-flex cursor-pointer items-center gap-2 rounded-xl border border-slate-300 bg-slate-50 px-4 py-2 text-xs font-bold text-slate-700 transition hover:bg-slate-100">
+                <span>📄 Upload Sample File to Match Its Pattern</span>
+                <input
+                  type="file"
+                  accept="application/pdf,image/*"
+                  onChange={handleGenerateFromSampleFile}
+                  disabled={generating}
+                  className="hidden"
+                />
+              </label>
+            </div>
+          )}
         </div>
       ) : (
         <>
@@ -417,20 +418,39 @@ export default function ComprehensionQuiz() {
             </button>
           </div>
 
-          {/* Final Score Card (Shown After Submitting) */}
+          {/* Final Card (Score Hidden Unless Parent Logged In) */}
           {finalScore && (
             <div className="rounded-3xl bg-gradient-to-r from-indigo-600 via-purple-600 to-pink-500 p-6 text-center text-white shadow-lg">
-              <p className="text-xs font-extrabold uppercase tracking-widest text-white/90">
-                Comprehension Marked!
-              </p>
-              <h2 className="mt-1 text-3xl font-black sm:text-4xl">
-                You scored {finalScore.awarded} / {finalScore.max} marks (
-                {Math.round((finalScore.awarded / finalScore.max) * 100)}%)
-              </h2>
-              {saveMessage && (
-                <p className="mt-2 text-xs font-semibold text-white/95">
-                  {saveMessage}
-                </p>
+              {isParent ? (
+                <>
+                  <p className="text-xs font-extrabold uppercase tracking-widest text-white/90">
+                    Comprehension Marked!
+                  </p>
+                  <h2 className="mt-1 text-3xl font-black sm:text-4xl">
+                    You scored {finalScore.awarded} / {finalScore.max} marks (
+                    {finalScore.max > 0
+                      ? Math.round((finalScore.awarded / finalScore.max) * 100)
+                      : 0}
+                    %)
+                  </h2>
+                  {saveMessage && (
+                    <p className="mt-2 text-xs font-semibold text-white/95">
+                      {saveMessage}
+                    </p>
+                  )}
+                </>
+              ) : (
+                <>
+                  <p className="text-xs font-extrabold uppercase tracking-widest text-white/90">
+                    Practice Complete!
+                  </p>
+                  <h2 className="mt-1 text-3xl font-black sm:text-4xl">
+                    Great work checking your answers!
+                  </h2>
+                  <p className="mt-2 text-xs font-semibold text-white/95">
+                    Scroll down to read the feedback and model answers for each question.
+                  </p>
+                </>
               )}
               <div className="mt-5 flex flex-wrap justify-center gap-3">
                 <button
@@ -440,13 +460,15 @@ export default function ComprehensionQuiz() {
                 >
                   ✨ Generate Next Comprehension
                 </button>
-                <Link
-                  href="/progress"
-                  onClick={clearCurrentSession}
-                  className="rounded-xl bg-white/20 px-5 py-3 text-sm font-bold text-white backdrop-blur-sm transition hover:bg-white/30"
-                >
-                  View Progress 📈
-                </Link>
+                {isParent && (
+                  <Link
+                    href="/progress"
+                    onClick={clearCurrentSession}
+                    className="rounded-xl bg-white/20 px-5 py-3 text-sm font-bold text-white backdrop-blur-sm transition hover:bg-white/30"
+                  >
+                    View Progress 📈
+                  </Link>
+                )}
               </div>
             </div>
           )}
@@ -702,7 +724,13 @@ export default function ComprehensionQuiz() {
                         }`}
                       >
                         <p className="font-extrabold">
-                          Score: {grade.awarded_marks} / {grade.max_marks}
+                          {isParent
+                            ? `Score: ${grade.awarded_marks} / ${grade.max_marks}`
+                            : grade.awarded_marks === grade.max_marks
+                            ? "✓ Spot on!"
+                            : grade.awarded_marks > 0
+                            ? "◐ Good try — nearly there!"
+                            : "✗ Check the feedback below"}
                         </p>
                         <p className="mt-1">{grade.feedback}</p>
                         {grade.awarded_marks < grade.max_marks &&

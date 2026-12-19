@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { GoogleGenAI, Type } from "@google/genai";
+import { requireParent } from "../../../lib/requireParent";
 
 export const runtime = "nodejs";
 
@@ -76,6 +77,9 @@ function parseModelJson(rawResponseText: string | undefined): VocabItem[] {
 
 export async function POST(req: NextRequest) {
   try {
+    const auth = await requireParent(req);
+    if (!auth.ok) return auth.response;
+
     const apiKey = process.env.GEMINI_API_KEY;
     if (!apiKey) {
       return NextResponse.json(
@@ -115,11 +119,11 @@ export async function POST(req: NextRequest) {
       const prompt = `
         Read all vocabulary words and their paired synonyms/meanings from this image.
         Rules:
-        1. Ignore line numbers (like "1.", "2.").
-        2. Normalize the target word and synonyms to lowercase.
-        3. Always include the exact synonym/meaning written in the image (splitting items separated by "/" or ","), AND add 2-3 additional single-word 11+ synonyms so multiple valid answers are accepted in a quiz.
-        4. Write a clear, simple sentence suitable for a 10-11 year old (UK 11+ student) using the word.
-        5. Write a child-friendly storybook illustration prompt showing the scene in that sentence (no words/letters in the picture).
+1. Ignore line numbers (like "1.", "2.").
+2. Normalize the target word and synonyms to lowercase.
+3. Always include the exact synonym/meaning written in the image (splitting items separated by "/" or ","), AND add 2-3 additional single-word 11+ synonyms so multiple valid answers are accepted in a quiz.
+4. Write a clear, simple sentence suitable for a 10-11 year old (UK 11+ student) using the word.
+5. Write a child-friendly storybook illustration prompt showing the scene in that sentence (no words/letters in the picture).
       `;
 
       const response = await ai.models.generateContent({
@@ -159,7 +163,7 @@ export async function POST(req: NextRequest) {
     const enrichPrompt = `
       You are preparing 11+ vocabulary quiz cards for a 10-11 year old student.
       For each entry below, keep the exact word and keep all provided synonyms (plus add 2-3 extra common 11+ synonyms), then generate a simple kid-friendly sentence and a storybook illustration prompt.
-      
+
       Input entries:
       ${JSON.stringify(parsedPairs, null, 2)}
     `;

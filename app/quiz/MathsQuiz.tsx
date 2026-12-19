@@ -1,13 +1,9 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { createClient } from "@supabase/supabase-js";
 import Link from "next/link";
-
-const supabase = createClient(
-  process.env.NEXT_PUBLIC_SUPABASE_URL!,
-  process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
-);
+import { supabase } from "../../lib/supabase";
+import { useParentAuth } from "../../components/ParentAuthProvider";
 
 const MATHS_SESSION_KEY = "11plus_maths_active_session_v1";
 
@@ -169,6 +165,7 @@ function checkMathAnswer(
 }
 
 export default function MathsQuiz() {
+  const { isParent } = useParentAuth();
   const [topics, setTopics] = useState<MathTopic[]>([]);
   const [selectedTopicIds, setSelectedTopicIds] = useState<Set<string>>(
     new Set()
@@ -178,7 +175,7 @@ export default function MathsQuiz() {
   const [generating, setGenerating] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  // Add new trainer topic form
+  // Add new trainer topic form (Parent Only)
   const [showAddTopic, setShowAddTopic] = useState(false);
   const [newTopicName, setNewTopicName] = useState("");
   const [newTopicPattern, setNewTopicPattern] = useState("");
@@ -424,7 +421,7 @@ export default function MathsQuiz() {
 
     for (const [topicId, delta] of topicDelta.entries()) {
       const existing = topics.find((t) => t.id === topicId);
-      if (existing) {
+      if (existing && delta !== 0) {
         const nextWrong = Math.max(0, (existing.wrong_count || 0) + delta);
         if (nextWrong !== existing.wrong_count) {
           setTopics((prev) =>
@@ -433,10 +430,18 @@ export default function MathsQuiz() {
             )
           );
           supabase
-            .from("math_topics")
-            .update({ wrong_count: nextWrong })
-            .eq("id", topicId)
-            .then(() => {});
+            .rpc("record_math_topic_attempt", {
+              p_topic_id: topicId,
+              p_delta: delta,
+            })
+            .then(({ error: rpcErr }) => {
+              if (rpcErr) {
+                console.error(
+                  "Failed to update math topic wrong_count:",
+                  rpcErr.message
+                );
+              }
+            });
         }
       }
     }
@@ -485,21 +490,25 @@ export default function MathsQuiz() {
                 Build a Custom 11+ Maths Test
               </h2>
               <p className="mt-1 text-sm text-slate-600">
-                Combines your selected topics on the fly—giving extra practice on tricky topics—and saves only your score.
+                {isParent
+                  ? "Combines your selected topics on the fly—giving extra practice on tricky topics—and saves only your score."
+                  : "Combines your selected topics on the fly and gives extra practice on tricky topics."}
               </p>
             </div>
 
-            <button
-              type="button"
-              onClick={() => setShowAddTopic((prev) => !prev)}
-              className="rounded-xl border border-indigo-200 bg-indigo-50 px-3.5 py-2 text-xs font-extrabold text-indigo-700 transition hover:bg-indigo-100"
-            >
-              {showAddTopic ? "✕ Close" : "+ Add Trainer Topic"}
-            </button>
+            {isParent && (
+              <button
+                type="button"
+                onClick={() => setShowAddTopic((prev) => !prev)}
+                className="rounded-xl border border-indigo-200 bg-indigo-50 px-3.5 py-2 text-xs font-extrabold text-indigo-700 transition hover:bg-indigo-100"
+              >
+                {showAddTopic ? "✕ Close" : "+ Add Trainer Topic"}
+              </button>
+            )}
           </div>
 
-          {/* Add New Topic Form */}
-          {showAddTopic && (
+          {/* Add New Topic Form (Parent Only) */}
+          {isParent && showAddTopic && (
             <form
               onSubmit={handleAddTopic}
               className="mt-4 space-y-3 rounded-2xl border border-indigo-100 bg-indigo-50/50 p-4"
@@ -628,22 +637,24 @@ export default function MathsQuiz() {
             </button>
           </div>
 
-          {/* Optional: Upload a New Trainer Sheet to Match Its Style */}
-          <div className="mt-5 border-t border-slate-100 pt-4 text-center">
-            <p className="text-xs font-semibold text-slate-500">
-              Got a new worksheet from the trainer? Generate fresh problems matching its pattern:
-            </p>
-            <label className="mt-2 inline-flex cursor-pointer items-center gap-2 rounded-xl border border-slate-300 bg-slate-50 px-4 py-2 text-xs font-bold text-slate-700 transition hover:bg-slate-100">
-              <span>📄 Upload Trainer Sheet to Match Pattern</span>
-              <input
-                type="file"
-                accept="application/pdf,image/*"
-                onChange={handleUploadSampleSheet}
-                disabled={generating}
-                className="hidden"
-              />
-            </label>
-          </div>
+          {/* Optional: Upload a New Trainer Sheet to Match Its Style (Parent Only) */}
+          {isParent && (
+            <div className="mt-5 border-t border-slate-100 pt-4 text-center">
+              <p className="text-xs font-semibold text-slate-500">
+                Got a new worksheet from the trainer? Generate fresh problems matching its pattern:
+              </p>
+              <label className="mt-2 inline-flex cursor-pointer items-center gap-2 rounded-xl border border-slate-300 bg-slate-50 px-4 py-2 text-xs font-bold text-slate-700 transition hover:bg-slate-100">
+                <span>📄 Upload Trainer Sheet to Match Pattern</span>
+                <input
+                  type="file"
+                  accept="application/pdf,image/*"
+                  onChange={handleUploadSampleSheet}
+                  disabled={generating}
+                  className="hidden"
+                />
+              </label>
+            </div>
+          )}
         </div>
       ) : (
         /* ACTIVE MATHS PAPER WORKSPACE */
@@ -670,20 +681,39 @@ export default function MathsQuiz() {
             </button>
           </div>
 
-          {/* Final Score Banner */}
+          {/* Final Banner (Score Hidden Unless Parent Logged In) */}
           {finalScore && (
             <div className="rounded-3xl bg-gradient-to-r from-indigo-600 via-purple-600 to-pink-500 p-6 text-center text-white shadow-lg">
-              <p className="text-xs font-extrabold uppercase tracking-widest text-white/90">
-                Maths Paper Marked!
-              </p>
-              <h2 className="mt-1 text-3xl font-black sm:text-4xl">
-                You scored {finalScore.correct} / {finalScore.total} (
-                {Math.round((finalScore.correct / finalScore.total) * 100)}%)
-              </h2>
-              {saveStatus && (
-                <p className="mt-2 text-xs font-semibold text-white/95">
-                  {saveStatus}
-                </p>
+              {isParent ? (
+                <>
+                  <p className="text-xs font-extrabold uppercase tracking-widest text-white/90">
+                    Maths Paper Marked!
+                  </p>
+                  <h2 className="mt-1 text-3xl font-black sm:text-4xl">
+                    You scored {finalScore.correct} / {finalScore.total} (
+                    {finalScore.total > 0
+                      ? Math.round((finalScore.correct / finalScore.total) * 100)
+                      : 0}
+                    %)
+                  </h2>
+                  {saveStatus && (
+                    <p className="mt-2 text-xs font-semibold text-white/95">
+                      {saveStatus}
+                    </p>
+                  )}
+                </>
+              ) : (
+                <>
+                  <p className="text-xs font-extrabold uppercase tracking-widest text-white/90">
+                    Paper Finished!
+                  </p>
+                  <h2 className="mt-1 text-3xl font-black sm:text-4xl">
+                    Great work checking your steps!
+                  </h2>
+                  <p className="mt-2 text-xs font-semibold text-white/95">
+                    Review the step-by-step solutions below for every question.
+                  </p>
+                </>
               )}
               <div className="mt-5 flex flex-wrap justify-center gap-3">
                 <button
@@ -693,13 +723,15 @@ export default function MathsQuiz() {
                 >
                   ✨ Build Next Maths Paper
                 </button>
-                <Link
-                  href="/progress"
-                  onClick={clearPaper}
-                  className="rounded-xl bg-white/20 px-5 py-3 text-sm font-bold text-white backdrop-blur-sm transition hover:bg-white/30"
-                >
-                  View Progress 📈
-                </Link>
+                {isParent && (
+                  <Link
+                    href="/progress"
+                    onClick={clearPaper}
+                    className="rounded-xl bg-white/20 px-5 py-3 text-sm font-bold text-white backdrop-blur-sm transition hover:bg-white/30"
+                  >
+                    View Progress 📈
+                  </Link>
+                )}
               </div>
             </div>
           )}
