@@ -1,10 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
+import { requireParent } from "../../../lib/requireParent";
 
 export const runtime = "nodejs";
 
 export async function POST(req: NextRequest) {
   try {
+    const auth = await requireParent(req);
+    if (!auth.ok) return auth.response;
+
     const accountId = process.env.CLOUDFLARE_ACCOUNT_ID;
     const apiToken = process.env.CLOUDFLARE_API_TOKEN;
     const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
@@ -76,8 +80,20 @@ export async function POST(req: NextRequest) {
       imageBuffer = Buffer.from(await cfResponse.arrayBuffer());
     }
 
-    // 2. Upload image to Supabase Storage bucket 'vocab-images'
-    const supabase = createClient(supabaseUrl, supabaseKey);
+    // 2. Create per-request Supabase client with the verified parent Bearer token
+    const supabase = createClient(supabaseUrl, supabaseKey, {
+      global: {
+        headers: {
+          Authorization: `Bearer ${auth.token}`,
+        },
+      },
+      auth: {
+        persistSession: false,
+        autoRefreshToken: false,
+      },
+    });
+
+    // Upload image to Supabase Storage bucket 'vocab-images'
     const safeFileName = `${word.replace(/[^a-z0-9_-]/g, "_")}.jpg`;
 
     const { error: uploadError } = await supabase.storage
@@ -94,7 +110,7 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // 3. Get the permanent public URL and save it to the vocabulary_words row
+    // 3. Get the permanent public URL and save it to the vocabulary_words row(s)
     const { data: publicUrlData } = supabase.storage
       .from("vocab-images")
       .getPublicUrl(safeFileName);

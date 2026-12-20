@@ -13,6 +13,7 @@ const PRIORITY_WRONG_LIMIT = 5;
 interface VocabRow {
   id: string;
   word: string;
+  relation_type: "synonym" | "antonym";
   synonyms: string[];
   kid_sentence: string;
   image_prompt: string | null;
@@ -48,8 +49,9 @@ function shuffleArray<T>(items: T[]): T[] {
 function buildPrioritizedDeck(rows: VocabRow[]): VocabRow[] {
   const normalized = rows.map((r) => ({
     ...r,
+    relation_type: r.relation_type === "antonym" ? "antonym" : "synonym",
     wrong_count: r.wrong_count ?? 0,
-  }));
+  })) as VocabRow[];
 
   const wronglyAnswered = normalized
     .filter((r) => r.wrong_count > 0)
@@ -102,7 +104,7 @@ function getMotivationalResult(score: number, answered: number) {
       stars: 5,
       title: "11+ Vocabulary Legend!",
       message:
-        "Unstoppable! Every single spelling and synonym was spot on. Future grammar school champion in the making!",
+        "Unstoppable! Every single spelling and word meaning was spot on. Future grammar school champion in the making!",
       bannerClass: "from-amber-400 via-orange-500 to-pink-500",
     };
   }
@@ -299,15 +301,16 @@ export default function QuizPage() {
       const { data, error: fetchError } = await supabase
         .from("vocabulary_words")
         .select(
-          "id, word, synonyms, kid_sentence, image_prompt, image_url, wrong_count"
+          "id, word, relation_type, synonyms, kid_sentence, image_prompt, image_url, wrong_count"
         );
 
       if (fetchError) throw fetchError;
 
-      const latestRows = ((data || []) as VocabRow[]).map((row) => ({
-        ...row,
+      const latestRows = ((data || []) as Partial<VocabRow>[]).map((row) => ({
+        ...(row as VocabRow),
+        relation_type: row.relation_type === "antonym" ? "antonym" : "synonym",
         wrong_count: row.wrong_count ?? 0,
-      }));
+      })) as VocabRow[];
 
       if (saved && latestRows.length > 0) {
         const latestById = new Map(latestRows.map((row) => [row.id, row]));
@@ -817,6 +820,9 @@ export default function QuizPage() {
     );
   }
 
+  const isAntonym = currentCard.relation_type === "antonym";
+  const relationLabel = isAntonym ? "Antonym" : "Synonym";
+  const relationLower = isAntonym ? "antonym" : "synonym";
   const activeImageUrl = generatedImageUrl || currentCard.image_url;
   const remainingWords = Math.max(0, deck.length - answeredCount);
   const hasUncheckedDraft =
@@ -870,15 +876,27 @@ export default function QuizPage() {
       <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm sm:p-8">
         <div className="flex flex-col items-center gap-1.5">
           <p className="text-center text-xs font-bold uppercase tracking-wider text-slate-400">
-            11+ Audio Spelling &amp; Synonym Challenge
+            11+ Audio Spelling &amp; {relationLabel} Challenge
           </p>
 
-          {currentCard.wrong_count > 0 && (
-            <span className="rounded-full border border-amber-200 bg-amber-50 px-3 py-0.5 text-xs font-bold text-amber-800">
-              🎯 Tricky Word Review • Missed {currentCard.wrong_count}{" "}
-              {currentCard.wrong_count === 1 ? "time" : "times"}
+          <div className="flex flex-wrap items-center justify-center gap-2">
+            <span
+              className={`rounded-full border px-3 py-0.5 text-xs font-bold ${
+                isAntonym
+                  ? "border-amber-300 bg-amber-100 text-amber-900"
+                  : "border-indigo-200 bg-indigo-50 text-indigo-700"
+              }`}
+            >
+              {isAntonym ? "× Antonym (Opposite)" : "≈ Synonym (Similar Meaning)"}
             </span>
-          )}
+
+            {currentCard.wrong_count > 0 && (
+              <span className="rounded-full border border-amber-200 bg-amber-50 px-3 py-0.5 text-xs font-bold text-amber-800">
+                🎯 Tricky Word Review • Missed {currentCard.wrong_count}{" "}
+                {currentCard.wrong_count === 1 ? "time" : "times"}
+              </span>
+            )}
+          </div>
         </div>
 
         {/* Center Listen Controls */}
@@ -910,7 +928,8 @@ export default function QuizPage() {
           </div>
 
           <p className="mt-2.5 text-xs text-slate-500">
-            Tap to hear the word, then spell it and enter its synonym below.
+            Tap to hear the word, then spell it and enter its{" "}
+            {isAntonym ? "antonym (opposite)" : "synonym"} below.
           </p>
         </div>
 
@@ -948,7 +967,7 @@ export default function QuizPage() {
               htmlFor="synonym-input"
               className="block text-xs font-bold uppercase tracking-wide text-slate-600"
             >
-              2. Type a synonym (or multiple separated by commas)
+              2. Type {isAntonym ? "an antonym / opposite" : "a synonym"} (or multiple separated by commas)
             </label>
             <input
               id="synonym-input"
@@ -958,7 +977,9 @@ export default function QuizPage() {
               disabled={submitted}
               value={typedSynonym}
               onChange={(e) => setTypedSynonym(e.target.value)}
-              placeholder="e.g. preserve, save"
+              placeholder={
+                isAntonym ? "e.g. praise, approval" : "e.g. preserve, save"
+              }
               className="mt-1.5 w-full rounded-xl border border-slate-300 px-4 py-3 text-base font-medium text-slate-900 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-200 disabled:bg-slate-50"
               required
             />
@@ -973,7 +994,7 @@ export default function QuizPage() {
                 Check Answer
               </button>
               <p className="text-center text-xs text-slate-500">
-                Pressing Enter moves to the synonym box and won&apos;t submit your answer.
+                Pressing Enter moves to the {relationLower} box and won&apos;t submit your answer.
               </p>
             </div>
           )}
@@ -1022,13 +1043,13 @@ export default function QuizPage() {
               >
                 <p className="font-bold">
                   {synonymCorrect
-                    ? "✓ Synonym: Great match!"
+                    ? `✓ ${relationLabel}: Great match!`
                     : partialSynonymMatch
-                    ? "✗ Synonym: One matched, but another didn't"
-                    : "✗ Synonym: Try to remember"}
+                    ? `✗ ${relationLabel}: One matched, but another didn't`
+                    : `✗ ${relationLabel}: Try to remember`}
                 </p>
                 <p className="mt-1 text-xs">
-                  Accepted synonyms:{" "}
+                  Accepted {isAntonym ? "antonyms" : "synonyms"}:{" "}
                   <strong>{currentCard.synonyms.join(", ")}</strong>
                 </p>
               </div>
