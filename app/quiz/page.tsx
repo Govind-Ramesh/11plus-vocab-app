@@ -6,6 +6,7 @@ import { supabase } from "../../lib/supabase";
 import { useParentAuth } from "../../components/ParentAuthProvider";
 import ComprehensionQuiz from "./ComprehensionQuiz";
 import MathsQuiz from "./MathsQuiz";
+import FillBlanksVocabQuiz from "./FillBlanksVocabQuiz";
 
 const SESSION_STORAGE_KEY = "11plus_vocab_quiz_session_v1";
 const PRIORITY_WRONG_LIMIT = 5;
@@ -168,7 +169,7 @@ function HighlightedSentence({
 
 export default function QuizPage() {
   const { isParent } = useParentAuth();
-  const [quizMode, setQuizMode] = useState<"vocab" | "comprehension" | "maths">(
+  const [quizMode, setQuizMode] = useState<"vocab" | "fillblanks" | "comprehension" | "maths">(
     "vocab"
   );
 
@@ -225,7 +226,7 @@ export default function QuizPage() {
     window.speechSynthesis.speak(utterance);
   }, []);
 
-  function handleSwitchMode(nextMode: "vocab" | "comprehension" | "maths") {
+  function handleSwitchMode(nextMode: "vocab" | "fillblanks" | "comprehension" | "maths") {
     if (
       nextMode !== "vocab" &&
       typeof window !== "undefined" &&
@@ -443,43 +444,78 @@ export default function QuizPage() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [confirmAction]);
 
-  const modeSwitcher = (
-    <div className="mx-auto mb-6 flex max-w-xl rounded-2xl border border-slate-200 bg-white p-1.5 shadow-sm">
+const modeSwitcher = (
+    <div className="mx-auto mb-6 grid max-w-2xl grid-cols-2 gap-1.5 rounded-2xl border border-slate-200 bg-white p-1.5 shadow-sm sm:grid-cols-4">
       <button
         type="button"
         onClick={() => handleSwitchMode("vocab")}
-        className={`flex-1 rounded-xl py-2.5 text-xs font-extrabold transition sm:text-sm ${
+        className={`flex flex-col items-center justify-center gap-1 rounded-xl px-1.5 py-2.5 text-center text-xs font-extrabold transition sm:text-sm ${
           quizMode === "vocab"
             ? "bg-indigo-600 text-white shadow-sm"
             : "text-slate-600 hover:bg-slate-50"
         }`}
       >
-        🔊 Vocabulary
+        <span className="text-lg leading-none" aria-hidden="true">
+          🔊
+        </span>
+        <span>Vocabulary</span>
       </button>
+
+      <button
+        type="button"
+        onClick={() => handleSwitchMode("fillblanks")}
+        className={`flex flex-col items-center justify-center gap-1 rounded-xl px-1.5 py-2.5 text-center text-xs font-extrabold transition sm:text-sm ${
+          quizMode === "fillblanks"
+            ? "bg-indigo-600 text-white shadow-sm"
+            : "text-slate-600 hover:bg-slate-50"
+        }`}
+      >
+        <span className="text-lg leading-none" aria-hidden="true">
+          🧩
+        </span>
+        <span>Fill Blanks</span>
+      </button>
+
       <button
         type="button"
         onClick={() => handleSwitchMode("comprehension")}
-        className={`flex-1 rounded-xl py-2.5 text-xs font-extrabold transition sm:text-sm ${
+        className={`flex flex-col items-center justify-center gap-1 rounded-xl px-1.5 py-2.5 text-center text-xs font-extrabold transition sm:text-sm ${
           quizMode === "comprehension"
             ? "bg-indigo-600 text-white shadow-sm"
             : "text-slate-600 hover:bg-slate-50"
         }`}
       >
-        📖 Comprehension
+        <span className="text-lg leading-none" aria-hidden="true">
+          📖
+        </span>
+        <span>Comprehension</span>
       </button>
+
       <button
         type="button"
         onClick={() => handleSwitchMode("maths")}
-        className={`flex-1 rounded-xl py-2.5 text-xs font-extrabold transition sm:text-sm ${
+        className={`flex flex-col items-center justify-center gap-1 rounded-xl px-1.5 py-2.5 text-center text-xs font-extrabold transition sm:text-sm ${
           quizMode === "maths"
             ? "bg-indigo-600 text-white shadow-sm"
             : "text-slate-600 hover:bg-slate-50"
         }`}
       >
-        🔢 Maths
+        <span className="text-lg leading-none" aria-hidden="true">
+          🔢
+        </span>
+        <span>Maths</span>
       </button>
     </div>
   );
+
+if (quizMode === "fillblanks") {
+  return (
+    <main className="mx-auto max-w-3xl p-4 sm:p-8">
+      {modeSwitcher}
+      <FillBlanksVocabQuiz />
+    </main>
+  );
+}
 
   if (quizMode === "comprehension") {
     return (
