@@ -1,0 +1,603 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import Link from "next/link";
+import { supabase } from "../../lib/supabase";
+import type { VerbalQuestion, VerbalTopic } from "../../lib/verbalTypes";
+
+interface WordRow {
+  id: string;
+  word: string;
+  definition?: string | null;
+  synonym?: string | null;
+  example_sentence?: string | null;
+}
+
+interface MathsQuestion {
+  id: string;
+  topic_name: string;
+  prompt: string;
+  correct_answer: string;
+  step_by_step: string;
+}
+
+interface MockEnglishItem {
+  id: string;
+  kind: "vocab" | "fillblanks";
+  prompt: string;
+  answer: string;
+  note?: string;
+}
+
+interface MockPaper {
+  total: 30 | 45 | 60;
+  english: MockEnglishItem[];
+  verbal: VerbalQuestion[];
+  maths: MathsQuestion[];
+}
+
+function shuffle<T>(arr: T[]): T[] {
+  const copy = [...arr];
+  for (let i = copy.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [copy[i], copy[j]] = [copy[j], copy[i]];
+  }
+  return copy;
+}
+
+const MOCK_HISTORY_KEY = "11plus_mock_recent_v1";
+const MAX_MOCK_HISTORY = 90;
+
+interface MockHistory {
+  wordIds: string[];
+  verbalPrompts: string[];
+  mathsPrompts: string[];
+}
+
+function readMockHistory(): MockHistory {
+  if (typeof window === "undefined") {
+    return { wordIds: [], verbalPrompts: [], mathsPrompts: [] };
+  }
+  try {
+    const raw = window.localStorage.getItem(MOCK_HISTORY_KEY);
+    if (!raw) return { wordIds: [], verbalPrompts: [], mathsPrompts: [] };
+    const parsed = JSON.parse(raw);
+    return {
+      wordIds: Array.isArray(parsed.wordIds) ? parsed.wordIds : [],
+      verbalPrompts: Array.isArray(parsed.verbalPrompts) ? parsed.verbalPrompts : [],
+      mathsPrompts: Array.isArray(parsed.mathsPrompts) ? parsed.mathsPrompts : [],
+    };
+  } catch {
+    return { wordIds: [], verbalPrompts: [], mathsPrompts: [] };
+  }
+}
+
+function saveMockHistory(next: MockHistory) {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(
+      MOCK_HISTORY_KEY,
+      JSON.stringify({
+        wordIds: Array.from(new Set(next.wordIds)).slice(-MAX_MOCK_HISTORY),
+        verbalPrompts: Array.from(new Set(next.verbalPrompts)).slice(-MAX_MOCK_HISTORY),
+        mathsPrompts: Array.from(new Set(next.mathsPrompts)).slice(-MAX_MOCK_HISTORY),
+      })
+    );
+  } catch {
+    // Ignore quota errors
+  }
+}
+
+export default function MockTestPage() {
+  const [questionCount, setQuestionCount] = useState<30 | 45 | 60>(30);
+  const [generating, setGenerating] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [paper, setPaper] = useState<MockPaper | null>(null);
+
+  // Answer reveal + Parent Google Auth (MFA) modal
+  const [answersRevealed, setAnswersRevealed] = useState(false);
+  const [showAuthModal, setShowAuthModal] = useState(false);
+  const [mfaCode, setMfaCode] = useState("");
+  const [verifying, setVerifying] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+
+  // Close modal with Escape
+  useEffect(() => {
+    if (!showAuthModal) return;
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === "Escape") setShowAuthModal(false);
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [showAuthModal]);
+
+  async function handleGenerateMock() {
+    setGenerating(true);
+    setError(null);
+    setAnswersRevealed(false);
+
+    const perSection = (questionCount / 3) as 10 | 15 | 20;
+    const vocabCount = Math.ceil(perSection / 2);
+    const fillCount = Math.floor(perSection / 2);
+
+    try {
+      // 1. Load DB words, active maths topics & active verbal topics in parallel
+      const [wordsRes, mathTopicsRes, verbalTopicsRes] = await Promise.all([
+        supabase.from("words").select("*").limit(200),
+        supabase.from("math_topics").select("*").eq("is_active", true),
+        supabase.from("verbal_topics").select("*").eq("is_active", true),
+      ]);
+
+      if (wordsRes.error) throw wordsRes.error;
+      if (mathTopicsRes.error) throw mathTopicsRes.error;
+      if (verbalTopicsRes.error) throw verbalTopicsRes.error;
+
+      const history = readMockHistory();
+      
+      // For English (DB words): prioritise words not used in recent mocks
+      const recentWordSet = new Set(history.wordIds);
+      const allWords = (wordsRes.data || []) as WordRow[];
+      const freshWords = shuffle(allWords.filter((w) => !recentWordSet.has(w.id)));
+      const fallbackWords = shuffle(allWords.filter((w) => recentWordSet.has(w.id)));
+      const pickedPool = [...freshWords, ...fallbackWords];
+
+      const vocabSlice = pickedPool.slice(0, vocabCount);
+      const fillSlice = pickedPool.slice(vocabCount, vocabCount + fillCount);
+
+      const englishItems: MockEnglishItem[] = [
+        ...vocabSlice.map((w, i) => ({
+          id: `eng_v_${i}`,
+          kind: "vocab" as const,
+          prompt: w.definition
+            ? `Give a synonym (or the word) matching: "${w.definition}"`
+            : `Write a synonym for the word: "${w.word}"`,
+          answer: w.synonym ? `${w.word} (synonym: ${w.synonym})` : w.word,
+          note: w.definition || undefined,
+        })),
+        ...fillSlice.map((w, i) => {
+          const blanked = w.example_sentence
+            ? w.example_sentence.replace(new RegExp(w.word, "gi"), "_______")
+            : `Complete the word matching "${w.definition || "its meaning"}": ${w.word[0]}${"_".repeat(
+                Math.max(2, w.word.length - 1)
+              )}`;
+          return {
+            id: `eng_f_${i}`,
+            kind: "fillblanks" as const,
+            prompt: blanked,
+            answer: w.word,
+          };
+        }),
+      ];
+
+      // 2. Generate Verbal & Maths papers on the fly using existing API routes
+      const [verbalRes, mathsRes] = await Promise.all([
+        fetch("/api/generate-verbal", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            topics: (verbalTopicsRes.data || []) as VerbalTopic[],
+            questionCount: perSection,
+            avoidQuestions: history.verbalPrompts,
+          }),
+        }),
+        fetch("/api/generate-maths", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            topics: mathTopicsRes.data || [],
+            questionCount: perSection,
+            avoidQuestions: history.mathsPrompts,
+          }),
+        }),
+      ]);
+
+      const verbalJson = await verbalRes.json();
+      const mathsJson = await mathsRes.json();
+
+      if (!verbalRes.ok) {
+        throw new Error(verbalJson.error || "Failed to generate verbal section.");
+      }
+      if (!mathsRes.ok) {
+        throw new Error(mathsJson.error || "Failed to generate maths section.");
+      }
+
+      setPaper({
+        total: questionCount,
+        english: englishItems,
+        verbal: (verbalJson.paper?.questions || []) as VerbalQuestion[],
+        maths: (mathsJson.paper?.questions || []) as MathsQuestion[],
+      });
+      saveMockHistory({
+  wordIds: [
+    ...history.wordIds,
+    ...vocabSlice.map((w) => w.id),
+    ...fillSlice.map((w) => w.id),
+  ],
+  verbalPrompts: [
+    ...history.verbalPrompts,
+    ...((verbalJson.paper?.questions || []) as VerbalQuestion[]).map((q) => q.prompt),
+  ],
+  mathsPrompts: [
+    ...history.mathsPrompts,
+    ...((mathsJson.paper?.questions || []) as MathsQuestion[]).map((q) => q.prompt),
+  ],
+});
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "Could not create mock test.");
+    } finally {
+      setGenerating(false);
+    }
+  }
+
+  async function handleVerifyParentAndReveal(e: React.FormEvent) {
+    e.preventDefault();
+    const cleanCode = mfaCode.replace(/\s+/g, "");
+    if (cleanCode.length !== 6) {
+      setAuthError("Enter the 6-digit code from Google Authenticator.");
+      return;
+    }
+
+    setVerifying(true);
+    setAuthError(null);
+
+    try {
+      const { data: factorsData, error: factorsErr } =
+        await supabase.auth.mfa.listFactors();
+
+      if (factorsErr) throw factorsErr;
+
+      const totpFactor = factorsData?.totp?.find(
+        (f) => f.status === "verified"
+      );
+
+      if (!totpFactor) {
+        throw new Error(
+          "No verified Google Authenticator factor found. Sign in via Parent mode first."
+        );
+      }
+
+      const { error: verifyErr } = await supabase.auth.mfa.challengeAndVerify({
+        factorId: totpFactor.id,
+        code: cleanCode,
+      });
+
+      if (verifyErr) throw verifyErr;
+
+      setAnswersRevealed(true);
+      setShowAuthModal(false);
+      setMfaCode("");
+    } catch (err: unknown) {
+      setAuthError(
+        err instanceof Error ? err.message : "Invalid code. Please try again."
+      );
+    } finally {
+      setVerifying(false);
+    }
+  }
+
+  const sectionSize = questionCount / 3;
+
+  return (
+    <main className="mx-auto max-w-4xl p-4 sm:p-8">
+      <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <span className="rounded-full bg-indigo-50 px-3 py-1 text-xs font-extrabold uppercase tracking-wider text-indigo-700">
+            11+ Paper &amp; Notebook Mock
+          </span>
+          <h1 className="mt-2 text-2xl font-extrabold text-slate-900 sm:text-3xl">
+            Mock Exam Paper
+          </h1>
+          <p className="mt-1 text-sm text-slate-600">
+            Write your answers in a notebook. A parent can reveal the answer key
+            at the end with the 6-digit Google Authenticator code.
+          </p>
+        </div>
+
+        <Link
+          href="/progress"
+          className="rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-bold text-slate-700 transition hover:bg-slate-50"
+        >
+          ← Back to Progress
+        </Link>
+      </div>
+
+      {error && (
+        <div className="mb-5 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">
+          {error}
+        </div>
+      )}
+
+      {!paper ? (
+        <div className="rounded-3xl border border-slate-200 bg-white p-6 shadow-sm sm:p-8">
+          <p className="text-xs font-extrabold uppercase tracking-wider text-slate-500">
+            1. Choose Mock Paper Length
+          </p>
+
+          <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-3">
+            {([30, 45, 60] as const).map((cnt) => {
+              const each = cnt / 3;
+              const selected = questionCount === cnt;
+              return (
+                <button
+                  key={cnt}
+                  type="button"
+                  onClick={() => setQuestionCount(cnt)}
+                  className={`rounded-2xl border p-4 text-left transition ${
+                    selected
+                      ? "border-indigo-600 bg-indigo-50 ring-2 ring-indigo-600/20"
+                      : "border-slate-200 bg-white hover:bg-slate-50"
+                  }`}
+                >
+                  <p className="text-xl font-black text-slate-900">
+                    {cnt} Questions
+                  </p>
+                  <p className="mt-0.5 text-xs font-semibold text-slate-500">
+                    {cnt === 30
+                      ? "Beginner • ~30 mins"
+                      : cnt === 45
+                      ? "Intermediate • ~40 mins"
+                      : "Exam-ready • ~50 mins"}
+                  </p>
+                  <p className="mt-2 text-xs font-bold text-indigo-700">
+                    {each} English · {each} Verbal · {each} Maths
+                  </p>
+                </button>
+              );
+            })}
+          </div>
+
+          <button
+            type="button"
+            disabled={generating}
+            onClick={handleGenerateMock}
+            className="mt-6 w-full rounded-2xl bg-indigo-600 py-4 text-base font-extrabold text-white shadow-md transition hover:bg-indigo-700 disabled:opacity-50"
+          >
+            {generating
+              ? `✨ Building ${questionCount}-Question Mock Paper...`
+              : `📝 Create ${questionCount}-Question Mock Paper (${sectionSize} Each)`}
+          </button>
+        </div>
+      ) : (
+        <div className="space-y-6">
+          {/* Paper header bar */}
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white px-5 py-3.5 shadow-sm">
+            <div>
+              <h2 className="text-base font-extrabold text-slate-900">
+                11+ Mock Paper — {paper.total} Questions
+              </h2>
+              <p className="text-xs text-slate-500">
+                Answer in your notebook. No input boxes on screen.
+              </p>
+            </div>
+
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => window.print()}
+                className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-100 print:hidden"
+              >
+                🖨️ Print
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setPaper(null);
+                  setAnswersRevealed(false);
+                }}
+                className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-100 print:hidden"
+              >
+                New Mock Paper
+              </button>
+            </div>
+          </div>
+
+          {/* SECTION 1: ENGLISH (DB) */}
+          <section className="rounded-3xl border border-slate-200 bg-white p-5 shadow-sm sm:p-7">
+            <h3 className="mb-4 text-lg font-extrabold text-indigo-800">
+              Section A: English ({paper.english.length} Questions)
+            </h3>
+            <div className="space-y-4">
+              {paper.english.map((q, idx) => (
+                <div
+                  key={q.id}
+                  className="border-b border-slate-100 pb-4 last:border-0 last:pb-0"
+                >
+                  <p className="text-sm font-bold text-slate-900">
+                    <span className="mr-2 rounded-md bg-indigo-100 px-2 py-0.5 text-xs font-extrabold text-indigo-800">
+                      Q{idx + 1}
+                    </span>
+                    {q.prompt}
+                  </p>
+                  {answersRevealed && (
+                    <div className="mt-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs font-bold text-emerald-950">
+                      Answer: {q.answer}
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          </section>
+
+          {/* SECTION 2: VERBAL REASONING */}
+          <section className="rounded-3xl border border-slate-200 bg-white p-5 shadow-sm sm:p-7">
+            <h3 className="mb-4 text-lg font-extrabold text-indigo-800">
+              Section B: Verbal Reasoning ({paper.verbal.length} Questions)
+            </h3>
+            <div className="space-y-5">
+              {paper.verbal.map((q, idx) => {
+                const qNum = paper.english.length + idx + 1;
+                return (
+                  <div
+                    key={q.id}
+                    className="border-b border-slate-100 pb-4 last:border-0 last:pb-0"
+                  >
+                    <div className="mb-1 flex items-center gap-2">
+                      <span className="rounded-md bg-indigo-100 px-2 py-0.5 text-xs font-extrabold text-indigo-800">
+                        Q{qNum}
+                      </span>
+                      <span className="text-xs font-bold text-slate-500">
+                        {q.topic_name}
+                      </span>
+                    </div>
+                    <p className="text-xs text-slate-500">{q.instruction}</p>
+                    <p className="mt-1 whitespace-pre-line font-mono text-sm font-bold text-slate-900 sm:text-base">
+                      {q.prompt}
+                    </p>
+
+                    {q.option_groups ? (
+                      <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                        {q.option_groups.map((g) => (
+                          <div
+                            key={g.label}
+                            className="rounded-lg bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-800"
+                          >
+                            <span className="font-extrabold text-slate-500">
+                              {g.label}:{" "}
+                            </span>
+                            {g.options.map((o) => `${o.code}) ${o.text}`).join("   ")}
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <div className="mt-2 flex flex-wrap gap-2">
+                        {(q.options || []).map((o) => (
+                          <span
+                            key={o.code}
+                            className="rounded-lg bg-slate-50 px-2.5 py-1 text-xs font-semibold text-slate-800"
+                          >
+                            <strong>{o.code})</strong> {o.text}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+
+                    {answersRevealed && (
+                      <div className="mt-2.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs text-emerald-950">
+                        <p className="font-bold">
+                          Answer: {q.correct_options.join(" & ")}
+                        </p>
+                        <p className="mt-1 text-[11px]">{q.explanation}</p>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+
+          {/* SECTION 3: MATHS */}
+          <section className="rounded-3xl border border-slate-200 bg-white p-5 shadow-sm sm:p-7">
+            <h3 className="mb-4 text-lg font-extrabold text-indigo-800">
+              Section C: Mathematics ({paper.maths.length} Questions)
+            </h3>
+            <div className="space-y-4">
+              {paper.maths.map((q, idx) => {
+                const qNum = paper.english.length + paper.verbal.length + idx + 1;
+                return (
+                  <div
+                    key={q.id}
+                    className="border-b border-slate-100 pb-4 last:border-0 last:pb-0"
+                  >
+                    <div className="mb-1 flex items-center gap-2">
+                      <span className="rounded-md bg-indigo-100 px-2 py-0.5 text-xs font-extrabold text-indigo-800">
+                        Q{qNum}
+                      </span>
+                      <span className="text-xs font-bold text-slate-500">
+                        {q.topic_name}
+                      </span>
+                    </div>
+                    <p className="text-sm font-bold text-slate-900 sm:text-base">
+                      {q.prompt}
+                    </p>
+                    {answersRevealed && (
+                      <div className="mt-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs text-emerald-950">
+                        <p className="font-bold">Answer: {q.correct_answer}</p>
+                        <p className="mt-1 text-[11px]">{q.step_by_step}</p>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+
+          {/* Reveal Answers Button */}
+          {!answersRevealed && (
+            <button
+              type="button"
+              onClick={() => {
+                setAuthError(null);
+                setMfaCode("");
+                setShowAuthModal(true);
+              }}
+              className="w-full rounded-2xl bg-slate-900 py-4 text-base font-extrabold text-white shadow-md transition hover:bg-slate-800 print:hidden"
+            >
+              🔒 Reveal Answers (Parent Only)
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* Parent MFA Confirmation Popup */}
+      {showAuthModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs"
+          role="dialog"
+          aria-modal="true"
+          onClick={() => setShowAuthModal(false)}
+        >
+          <form
+            onSubmit={handleVerifyParentAndReveal}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-sm rounded-3xl border border-slate-200 bg-white p-6 shadow-2xl"
+          >
+            <span className="inline-block rounded-full bg-amber-100 px-3 py-1 text-xs font-extrabold uppercase tracking-wider text-amber-800">
+              Parent Verification
+            </span>
+            <h3 className="mt-3 text-xl font-extrabold text-slate-900">
+              Reveal the Answer Key?
+            </h3>
+            <p className="mt-1.5 text-sm text-slate-600">
+              Confirm you are the parent by entering the current 6-digit code
+              from <strong>Google Authenticator</strong>.
+            </p>
+
+            <input
+              type="text"
+              inputMode="numeric"
+              autoFocus
+              maxLength={6}
+              value={mfaCode}
+              onChange={(e) => setMfaCode(e.target.value.replace(/\D/g, ""))}
+              placeholder="123456"
+              className="mt-4 w-full rounded-xl border border-slate-300 px-4 py-3 text-center font-mono text-2xl font-bold tracking-[0.35em] text-slate-900 focus:border-indigo-500 focus:outline-none"
+            />
+
+            {authError && (
+              <p className="mt-2.5 text-xs font-bold text-rose-600">
+                {authError}
+              </p>
+            )}
+
+            <div className="mt-5 flex gap-2.5">
+              <button
+                type="button"
+                onClick={() => setShowAuthModal(false)}
+                className="flex-1 rounded-xl border border-slate-300 bg-white py-2.5 text-sm font-bold text-slate-700 hover:bg-slate-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={verifying}
+                className="flex-1 rounded-xl bg-indigo-600 py-2.5 text-sm font-extrabold text-white hover:bg-indigo-700 disabled:opacity-50"
+              >
+                {verifying ? "Checking..." : "Unlock Answers"}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+    </main>
+  );
+}

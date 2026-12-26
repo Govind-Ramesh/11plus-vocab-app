@@ -123,7 +123,7 @@ function sanitizeAvoidList(raw: unknown): string[] {
   return raw
     .filter((q): q is string => typeof q === "string" && q.trim().length > 0)
     .map((q) => q.trim().slice(0, 180))
-    .slice(-35);
+    .slice(-90);
 }
 
 function cleanJson(rawText: string | undefined) {

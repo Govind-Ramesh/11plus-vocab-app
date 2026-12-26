@@ -7,6 +7,7 @@ import { useParentAuth } from "../../components/ParentAuthProvider";
 import ComprehensionQuiz from "./ComprehensionQuiz";
 import MathsQuiz from "./MathsQuiz";
 import FillBlanksVocabQuiz from "./FillBlanksVocabQuiz";
+import VerbalQuiz from "./verbalQuiz";
 
 const SESSION_STORAGE_KEY = "11plus_vocab_quiz_session_v1";
 const PRIORITY_WRONG_LIMIT = 5;
@@ -169,9 +170,9 @@ function HighlightedSentence({
 
 export default function QuizPage() {
   const { isParent } = useParentAuth();
-  const [quizMode, setQuizMode] = useState<"vocab" | "fillblanks" | "comprehension" | "maths">(
-    "vocab"
-  );
+  const [quizMode, setQuizMode] = useState<
+    "vocab" | "fillblanks" | "comprehension" | "maths" | "verbal"
+  >("vocab");
 
   const [deck, setDeck] = useState<VocabRow[]>([]);
   const [currentIndex, setCurrentIndex] = useState(0);
@@ -226,7 +227,9 @@ export default function QuizPage() {
     window.speechSynthesis.speak(utterance);
   }, []);
 
-  function handleSwitchMode(nextMode: "vocab" | "fillblanks" | "comprehension" | "maths") {
+  function handleSwitchMode(
+    nextMode: "vocab" | "fillblanks" | "comprehension" | "maths" | "verbal"
+  ) {
     if (
       nextMode !== "vocab" &&
       typeof window !== "undefined" &&
@@ -445,7 +448,7 @@ export default function QuizPage() {
   }, [confirmAction]);
 
 const modeSwitcher = (
-    <div className="mx-auto mb-6 grid max-w-2xl grid-cols-2 gap-1.5 rounded-2xl border border-slate-200 bg-white p-1.5 shadow-sm sm:grid-cols-4">
+    <div className="mb-6 grid w-full grid-cols-2 gap-1.5 rounded-2xl border border-slate-200 bg-white p-1.5 shadow-sm sm:grid-cols-5">
       <button
         type="button"
         onClick={() => handleSwitchMode("vocab")}
@@ -505,12 +508,27 @@ const modeSwitcher = (
         </span>
         <span>Maths</span>
       </button>
+
+      <button
+        type="button"
+        onClick={() => handleSwitchMode("verbal")}
+        className={`col-span-2 flex flex-col items-center justify-center gap-1 rounded-xl px-1.5 py-2.5 text-center text-xs font-extrabold transition sm:col-span-1 sm:text-sm ${
+          quizMode === "verbal"
+            ? "bg-indigo-600 text-white shadow-sm"
+            : "text-slate-600 hover:bg-slate-50"
+        }`}
+      >
+        <span className="text-lg leading-none" aria-hidden="true">
+          🧠
+        </span>
+        <span>Verbal</span>
+      </button>
     </div>
   );
 
 if (quizMode === "fillblanks") {
   return (
-    <main className="mx-auto max-w-3xl p-4 sm:p-8">
+    <main className="mx-auto max-w-4xl p-4 sm:p-8">
       {modeSwitcher}
       <FillBlanksVocabQuiz />
     </main>
@@ -519,7 +537,7 @@ if (quizMode === "fillblanks") {
 
   if (quizMode === "comprehension") {
     return (
-      <main className="mx-auto max-w-6xl p-4 sm:p-8">
+      <main className="mx-auto max-w-4xl p-4 sm:p-8">
         {modeSwitcher}
         <ComprehensionQuiz />
       </main>
@@ -531,6 +549,15 @@ if (quizMode === "fillblanks") {
       <main className="mx-auto max-w-4xl p-4 sm:p-8">
         {modeSwitcher}
         <MathsQuiz />
+      </main>
+    );
+  }
+
+  if (quizMode === "verbal") {
+    return (
+      <main className="mx-auto max-w-4xl p-4 sm:p-8">
+        {modeSwitcher}
+        <VerbalQuiz />
       </main>
     );
   }
@@ -689,7 +716,7 @@ if (quizMode === "fillblanks") {
 
   if (loading) {
     return (
-      <main className="mx-auto max-w-2xl p-4 sm:p-8">
+      <main className="mx-auto max-w-4xl p-4 sm:p-8">
         {modeSwitcher}
         <div className="flex min-h-[40vh] items-center justify-center">
           <p className="text-base font-medium text-slate-600">
@@ -702,7 +729,7 @@ if (quizMode === "fillblanks") {
 
   if (error) {
     return (
-      <main className="mx-auto max-w-2xl p-4 sm:p-8">
+      <main className="mx-auto max-w-4xl p-4 sm:p-8">
         {modeSwitcher}
         <div className="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">
           {error}
@@ -713,7 +740,7 @@ if (quizMode === "fillblanks") {
 
   if (deck.length === 0) {
     return (
-      <main className="mx-auto max-w-2xl p-4 text-center sm:p-8">
+      <main className="mx-auto max-w-4xl p-4 text-center sm:p-8">
         {modeSwitcher}
         <div className="rounded-2xl border border-slate-200 bg-white p-8 shadow-sm">
           <h1 className="text-xl font-bold text-slate-900">No vocabulary words yet</h1>
@@ -742,7 +769,7 @@ if (quizMode === "fillblanks") {
     const completedAll = answeredCount >= deck.length;
 
     return (
-      <main className="mx-auto max-w-2xl p-4 sm:p-8">
+      <main className="mx-auto max-w-4xl p-4 sm:p-8">
         {modeSwitcher}
         <div className="relative overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-lg">
           <button
@@ -866,7 +893,7 @@ if (quizMode === "fillblanks") {
     (typedWord.trim().length > 0 || typedSynonym.trim().length > 0);
 
   return (
-    <main className="mx-auto max-w-2xl p-4 sm:p-8">
+    <main className="mx-auto max-w-4xl p-4 sm:p-8">
       {modeSwitcher}
 
       {/* Progress, Score (Parent Only) & Stop Test Header */}

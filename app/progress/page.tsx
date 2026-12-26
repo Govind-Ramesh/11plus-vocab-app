@@ -19,6 +19,7 @@ const SUBJECT_TABS = [
   { id: "vocab", label: "Vocabulary", icon: "📚" },
   { id: "comprehension", label: "Comprehension", icon: "📖" },
   { id: "maths", label: "Maths", icon: "🔢" },
+  { id: "verbal", label: "Verbal", icon: "🧠" },
   { id: "all", label: "All Subjects", icon: "🌟" },
 ] as const;
 
@@ -188,9 +189,15 @@ function ProgressDashboard() {
           href="/quiz"
           className="inline-flex items-center justify-center rounded-xl bg-indigo-600 px-5 py-2.5 text-sm font-bold text-white shadow-sm transition hover:bg-indigo-700"
         >
-          Start a Practice Quiz →
+          Practice Quiz
         </Link>
-      </div>
+        <Link
+        href="/mock"
+        className="rounded-xl border border-indigo-200 bg-indigo-50 px-4 py-2.5 text-sm font-extrabold text-indigo-700 transition hover:bg-indigo-100"
+        >
+          Mock Test
+          </Link>
+          </div>
 
       {/* Optional TOTP MFA & Sign Out All Devices */}
       <div className="mt-5">

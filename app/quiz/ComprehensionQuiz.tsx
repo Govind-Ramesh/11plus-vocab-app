@@ -52,6 +52,40 @@ interface SavedCompSession {
   scoreSaved: boolean;
 }
 
+interface IncompleteItem {
+  question: ComprehensionQuestion;
+  label: string;
+}
+
+function getIncompleteQuestions(
+  questions: ComprehensionQuestion[],
+  userAnswers: Record<string, unknown>
+): IncompleteItem[] {
+  const missing: IncompleteItem[] = [];
+
+  for (const q of questions) {
+    const val = userAnswers[q.id];
+    const baseLabel = `C${q.challenge} Q${q.question_number}`;
+
+    if (q.type === "true_false") {
+      const arr = Array.isArray(val) ? val : [];
+      const answeredRows = q.statements.filter(
+        (_, i) => typeof arr[i] === "boolean"
+      ).length;
+      if (answeredRows < q.statements.length) {
+        missing.push({
+          question: q,
+          label: answeredRows > 0 ? `${baseLabel} (incomplete)` : baseLabel,
+        });
+      }
+    } else if (typeof val !== "string" || val.trim().length === 0) {
+      missing.push({ question: q, label: baseLabel });
+    }
+  }
+
+  return missing;
+}
+
 function buildPassageSignature(p: OnTheFlyPassage): string {
   const firstLine = (p.passage || "")
     .replace(/^##\s+/gm, "")
@@ -122,6 +156,9 @@ export default function ComprehensionQuiz() {
   const [scoreSaved, setScoreSaved] = useState(false);
   const [saveMessage, setSaveMessage] = useState<string | null>(null);
 
+  // Confirmation modal before marking
+  const [showSubmitConfirm, setShowSubmitConfirm] = useState(false);
+
   // Restore only an in-progress (unmarked) comprehension if browser refreshed mid-test
   useEffect(() => {
     try {
@@ -172,6 +209,18 @@ export default function ComprehensionQuiz() {
     }
   }, [hydrated, activePassage, userAnswers, gradeResults, finalScore, scoreSaved]);
 
+  // Allow Escape to close the confirmation pop-up
+  useEffect(() => {
+    if (!showSubmitConfirm) return;
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === "Escape") {
+        setShowSubmitConfirm(false);
+      }
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [showSubmitConfirm]);
+
   function clearCurrentSession() {
     window.localStorage.removeItem(COMP_SESSION_KEY);
     setActivePassage(null);
@@ -180,6 +229,7 @@ export default function ComprehensionQuiz() {
     setFinalScore(null);
     setScoreSaved(false);
     setSaveMessage(null);
+    setShowSubmitConfirm(false);
   }
 
   async function handleGenerateOnTheFly(e: React.FormEvent) {
@@ -213,6 +263,7 @@ export default function ComprehensionQuiz() {
       setFinalScore(null);
       setScoreSaved(false);
       setSaveMessage(null);
+      setShowSubmitConfirm(false);
       setMobileShowPassage(true);
       setActivePassage(nextPassage);
     } catch (err: unknown) {
@@ -264,6 +315,7 @@ export default function ComprehensionQuiz() {
       setFinalScore(null);
       setScoreSaved(false);
       setSaveMessage(null);
+      setShowSubmitConfirm(false);
       setMobileShowPassage(true);
       setActivePassage(nextPassage);
     } catch (err: unknown) {
@@ -295,10 +347,47 @@ export default function ComprehensionQuiz() {
     });
   }
 
-  async function handleSubmitQuiz(e: React.FormEvent) {
-    e.preventDefault();
-    if (!activePassage || grading) return;
+  function handleFormKeyDown(e: React.KeyboardEvent<HTMLFormElement>) {
+    if (e.key !== "Enter") return;
+    const target = e.target;
+    if (
+      target instanceof HTMLInputElement &&
+      target.type !== "submit" &&
+      target.type !== "button"
+    ) {
+      e.preventDefault();
+    }
+  }
 
+  function handleRequestSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!activePassage || grading || gradeResults) return;
+    setShowSubmitConfirm(true);
+  }
+
+  function handleGoToFirstIncomplete() {
+    setShowSubmitConfirm(false);
+    if (!activePassage) return;
+
+    const incomplete = getIncompleteQuestions(
+      activePassage.questions,
+      userAnswers
+    );
+    if (incomplete.length === 0) return;
+
+    setMobileShowPassage(false);
+    const targetId = `question_${incomplete[0].question.id}`;
+    window.setTimeout(() => {
+      document
+        .getElementById(targetId)
+        ?.scrollIntoView({ behavior: "smooth", block: "center" });
+    }, 50);
+  }
+
+  async function executeSubmitQuiz() {
+    if (!activePassage || grading || gradeResults) return;
+
+    setShowSubmitConfirm(false);
     setGrading(true);
     setError(null);
 
@@ -352,6 +441,12 @@ export default function ComprehensionQuiz() {
     );
   }
 
+  const incompleteItems = activePassage
+    ? getIncompleteQuestions(activePassage.questions, userAnswers)
+    : [];
+  const totalQuestions = activePassage ? activePassage.questions.length : 0;
+  const completedCount = totalQuestions - incompleteItems.length;
+
   return (
     <div className="space-y-6">
       {error && (
@@ -362,7 +457,7 @@ export default function ComprehensionQuiz() {
 
       {/* GENERATOR CARD (Shown when starting or when user wants a new passage) */}
       {!activePassage ? (
-        <div className="mx-auto max-w-2xl rounded-3xl border border-slate-200 bg-white p-6 shadow-sm sm:p-8">
+        <div className="rounded-3xl border border-slate-200 bg-white p-6 shadow-sm sm:p-8">
           <div className="text-center">
             <span className="rounded-full bg-indigo-50 px-3 py-1 text-xs font-extrabold uppercase tracking-wider text-indigo-700">
               11+ Instant Comprehension Generator
@@ -608,7 +703,11 @@ export default function ComprehensionQuiz() {
             </article>
 
             {/* RIGHT COLUMN: Challenge 1, 2 & 3 Questions */}
-            <form onSubmit={handleSubmitQuiz} className="space-y-5 lg:col-span-6">
+            <form
+              onSubmit={handleRequestSubmit}
+              onKeyDown={handleFormKeyDown}
+              className="space-y-5 lg:col-span-6"
+            >
               {activePassage.questions.map((q) => {
                 const grade = gradeResults?.[q.id];
                 const challengeColor =
@@ -621,6 +720,7 @@ export default function ComprehensionQuiz() {
                 return (
                   <div
                     key={q.id}
+                    id={`question_${q.id}`}
                     className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm"
                   >
                     <div className="mb-2.5 flex items-center justify-between gap-2">
@@ -806,19 +906,114 @@ export default function ComprehensionQuiz() {
               })}
 
               {!gradeResults && (
-                <button
-                  type="submit"
-                  disabled={grading}
-                  className="w-full rounded-2xl bg-indigo-600 py-4 text-base font-extrabold text-white shadow-md transition hover:bg-indigo-700 disabled:opacity-50"
-                >
-                  {grading
-                    ? "Marking Your Comprehension Answers..."
-                    : "Submit & Mark Comprehension ✓"}
-                </button>
+                <div className="space-y-2">
+                  <button
+                    type="submit"
+                    disabled={grading}
+                    className="w-full rounded-2xl bg-indigo-600 py-4 text-base font-extrabold text-white shadow-md transition hover:bg-indigo-700 disabled:opacity-50"
+                  >
+                    {grading
+                      ? "Marking Your Comprehension Answers..."
+                      : "Submit & Mark Comprehension ✓"}
+                  </button>
+                  <p className="text-center text-xs text-slate-500">
+                    Pressing Enter won&apos;t submit — you will always be asked to confirm before marking.
+                  </p>
+                </div>
               )}
             </form>
           </div>
         </>
+      )}
+
+      {/* Confirm Submit Pop-up */}
+      {showSubmitConfirm && activePassage && !gradeResults && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="comp-submit-confirm-title"
+          onClick={() => setShowSubmitConfirm(false)}
+        >
+          <div
+            className="w-full max-w-md rounded-3xl border border-slate-200 bg-white p-6 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {incompleteItems.length > 0 ? (
+              <>
+                <span className="inline-block rounded-full bg-amber-100 px-3 py-1 text-xs font-extrabold uppercase tracking-wider text-amber-800">
+                  Wait — Check Before Submitting
+                </span>
+                <h3
+                  id="comp-submit-confirm-title"
+                  className="mt-3 text-xl font-extrabold text-slate-900"
+                >
+                  You still have {incompleteItems.length} unfinished{" "}
+                  {incompleteItems.length === 1 ? "question" : "questions"}!
+                </h3>
+                <p className="mt-2 text-sm text-slate-600">
+                  You&apos;ve completed <strong>{completedCount}</strong> of{" "}
+                  <strong>{totalQuestions}</strong> questions. Any blank parts
+                  will get zero marks if you submit now.
+                </p>
+                <div className="mt-3 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs font-bold text-amber-900">
+                  Missing: {incompleteItems.map((item) => item.label).join(", ")}
+                </div>
+
+                <div className="mt-5 flex flex-col-reverse gap-2.5 sm:flex-row sm:justify-end">
+                  <button
+                    type="button"
+                    onClick={executeSubmitQuiz}
+                    className="rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-sm font-bold text-slate-700 transition hover:bg-slate-50"
+                  >
+                    Submit Anyway
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleGoToFirstIncomplete}
+                    className="rounded-xl bg-indigo-600 px-5 py-2.5 text-sm font-extrabold text-white shadow-sm transition hover:bg-indigo-700"
+                  >
+                    Go Back &amp; Finish
+                  </button>
+                </div>
+              </>
+            ) : (
+              <>
+                <span className="inline-block rounded-full bg-emerald-100 px-3 py-1 text-xs font-extrabold uppercase tracking-wider text-emerald-800">
+                  Ready to Mark
+                </span>
+                <h3
+                  id="comp-submit-confirm-title"
+                  className="mt-3 text-xl font-extrabold text-slate-900"
+                >
+                  Submit your comprehension answers?
+                </h3>
+                <p className="mt-2 text-sm text-slate-600">
+                  You&apos;ve completed all <strong>{totalQuestions}</strong>{" "}
+                  questions. Once you submit, you won&apos;t be able to edit
+                  your answers.
+                </p>
+
+                <div className="mt-5 flex flex-col-reverse gap-2.5 sm:flex-row sm:justify-end">
+                  <button
+                    type="button"
+                    onClick={() => setShowSubmitConfirm(false)}
+                    className="rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-sm font-bold text-slate-700 transition hover:bg-slate-50"
+                  >
+                    Keep Checking
+                  </button>
+                  <button
+                    type="button"
+                    onClick={executeSubmitQuiz}
+                    className="rounded-xl bg-indigo-600 px-5 py-2.5 text-sm font-extrabold text-white shadow-sm transition hover:bg-indigo-700"
+                  >
+                    Yes, Submit &amp; Mark ✓
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
+        </div>
       )}
     </div>
   );

@@ -4,7 +4,7 @@ import { ParentAuthProvider } from "../components/ParentAuthProvider";
 import Navbar from "../components/NavBar";
 
 export const metadata: Metadata = {
-  title: "11+ Vocabulary Trainer",
+  title: "11+ Exam Training App",
   description: "Upload vocabulary lists and practice 11+ words and synonyms",
 };
 

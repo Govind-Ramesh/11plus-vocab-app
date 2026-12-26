@@ -592,7 +592,7 @@ export default function MathsQuiz() {
 
       {/* SETUP CARD: Choose Topics & Generate Mixed Paper */}
       {!paper ? (
-        <div className="mx-auto max-w-3xl rounded-3xl border border-slate-200 bg-white p-5 shadow-sm sm:p-7">
+        <div className="rounded-3xl border border-slate-200 bg-white p-5 shadow-sm sm:p-7">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
               <span className="rounded-full bg-indigo-50 px-3 py-1 text-xs font-extrabold uppercase tracking-wider text-indigo-700">
@@ -770,7 +770,7 @@ export default function MathsQuiz() {
         </div>
       ) : (
         /* ACTIVE MATHS PAPER WORKSPACE */
-        <div className="mx-auto max-w-3xl space-y-5">
+        <div className="space-y-5">
           {/* Paper Header Bar */}
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white px-5 py-3.5 shadow-sm">
             <div>
