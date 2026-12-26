@@ -123,7 +123,7 @@ export default function MockTestPage() {
     try {
       // 1. Load DB words, active maths topics & active verbal topics in parallel
       const [wordsRes, mathTopicsRes, verbalTopicsRes] = await Promise.all([
-        supabase.from("words").select("*").limit(200),
+        supabase.from("vocabulary_words").select("*").limit(200),
         supabase.from("math_topics").select("*").eq("is_active", true),
         supabase.from("verbal_topics").select("*").eq("is_active", true),
       ]);
@@ -222,8 +222,15 @@ export default function MockTestPage() {
     ...((mathsJson.paper?.questions || []) as MathsQuestion[]).map((q) => q.prompt),
   ],
 });
-    } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : "Could not create mock test.");
+ } catch (err: unknown) {
+      console.error("Mock generation error:", err);
+      const msg =
+        err instanceof Error
+          ? err.message
+          : typeof err === "object" && err !== null && "message" in err
+          ? String((err as { message: unknown }).message)
+          : "Could not create mock test.";
+      setError(msg);
     } finally {
       setGenerating(false);
     }
