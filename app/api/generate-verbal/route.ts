@@ -61,6 +61,35 @@ function validateAndBuildGeminiQuestion(
   const explanation = (item.explanation || "").trim();
   if (!prompt || !explanation) return null;
 
+  // Reject chain-of-thought leaks / rambling explanations
+  const lowerExpl = explanation.toLowerCase();
+  if (
+    explanation.length > 350 ||
+    /\b(wait,|let me |let's re-|let's check|let's use|let's make|let's try)\b/.test(
+      lowerExpl
+    )
+  ) {
+    return null;
+  }
+
+  // For odd-two-out: every option word must actually appear in the prompt
+  if (topic.generator_key === "odd-two-out" && Array.isArray(item.options)) {
+    const promptLower = prompt.toLowerCase();
+    const allMatch = item.options.every((o) =>
+      promptLower.includes(String(o?.text || "").trim().toLowerCase())
+    );
+    if (!allMatch) return null;
+  }
+
+  // For hidden-four-letter: every option phrase must exist verbatim in the sentence
+  if (topic.generator_key === "hidden-four-letter" && Array.isArray(item.options)) {
+    const normPrompt = prompt.toLowerCase().replace(/\s+/g, " ");
+    const allInSentence = item.options.every((o) =>
+      normPrompt.includes(String(o?.text || "").trim().toLowerCase().replace(/\s+/g, " "))
+    );
+    if (!allInSentence) return null;
+  }
+
   const isTwoGroup =
     GROUP_KEYS.has(topic.generator_key) ||
     (Array.isArray(item.option_groups) && item.option_groups.length === 2);
@@ -247,6 +276,7 @@ Every item must include:
 - "instruction": short kid-friendly instruction sentence
 - "prompt": the puzzle text (use clear spacing; use [?] or [___] where needed)
 - "explanation": concise, accurate step-by-step explanation proving the answer
+- Never think out loud in "explanation" (never write "wait", "let me check", or "let's use a simpler sentence"). Write the final clean explanation only
 - "correct_options": array of winning option codes (length 1 for single-choice, length 2 for dual-choice)
 
 Format rules by slot "format":
@@ -280,7 +310,7 @@ ${JSON.stringify(slotList, null, 2)}`;
   const response = await generateWithRetry(ai, {
     contents: systemPrompt,
     config: {
-      temperature: 0.9,
+      temperature: 0.3,
       responseMimeType: "application/json",
     },
   });

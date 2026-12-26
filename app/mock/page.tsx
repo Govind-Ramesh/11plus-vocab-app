@@ -8,9 +8,10 @@ import type { VerbalQuestion, VerbalTopic } from "../../lib/verbalTypes";
 interface WordRow {
   id: string;
   word: string;
-  definition?: string | null;
-  synonym?: string | null;
-  example_sentence?: string | null;
+  synonyms: string[];
+  kid_sentence: string;
+  wrong_count: number;
+  relation_type: "synonym" | "antonym";
 }
 
 interface MathsQuestion {
@@ -26,7 +27,6 @@ interface MockEnglishItem {
   kind: "vocab" | "fillblanks";
   prompt: string;
   answer: string;
-  note?: string;
 }
 
 interface MockPaper {
@@ -64,8 +64,12 @@ function readMockHistory(): MockHistory {
     const parsed = JSON.parse(raw);
     return {
       wordIds: Array.isArray(parsed.wordIds) ? parsed.wordIds : [],
-      verbalPrompts: Array.isArray(parsed.verbalPrompts) ? parsed.verbalPrompts : [],
-      mathsPrompts: Array.isArray(parsed.mathsPrompts) ? parsed.mathsPrompts : [],
+      verbalPrompts: Array.isArray(parsed.verbalPrompts)
+        ? parsed.verbalPrompts
+        : [],
+      mathsPrompts: Array.isArray(parsed.mathsPrompts)
+        ? parsed.mathsPrompts
+        : [],
     };
   } catch {
     return { wordIds: [], verbalPrompts: [], mathsPrompts: [] };
@@ -79,13 +83,30 @@ function saveMockHistory(next: MockHistory) {
       MOCK_HISTORY_KEY,
       JSON.stringify({
         wordIds: Array.from(new Set(next.wordIds)).slice(-MAX_MOCK_HISTORY),
-        verbalPrompts: Array.from(new Set(next.verbalPrompts)).slice(-MAX_MOCK_HISTORY),
-        mathsPrompts: Array.from(new Set(next.mathsPrompts)).slice(-MAX_MOCK_HISTORY),
+        verbalPrompts: Array.from(new Set(next.verbalPrompts)).slice(
+          -MAX_MOCK_HISTORY
+        ),
+        mathsPrompts: Array.from(new Set(next.mathsPrompts)).slice(
+          -MAX_MOCK_HISTORY
+        ),
       })
     );
   } catch {
     // Ignore quota errors
   }
+}
+
+function escapeRegExp(str: string) {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function blankWordInSentence(sentence: string, word: string): string {
+  const regex = new RegExp(`\\b${escapeRegExp(word)}\\b`, "gi");
+  if (regex.test(sentence)) {
+    return sentence.replace(regex, "_______");
+  }
+  // Fallback if word appears with a suffix (e.g., fortified vs fortify)
+  return sentence.replace(new RegExp(escapeRegExp(word), "gi"), "_______");
 }
 
 export default function MockTestPage() {
@@ -123,7 +144,10 @@ export default function MockTestPage() {
     try {
       // 1. Load DB words, active maths topics & active verbal topics in parallel
       const [wordsRes, mathTopicsRes, verbalTopicsRes] = await Promise.all([
-        supabase.from("vocabulary_words").select("*").limit(200),
+        supabase
+          .from("vocabulary_words")
+          .select("id, word, synonyms, kid_sentence, wrong_count, relation_type")
+          .limit(300),
         supabase.from("math_topics").select("*").eq("is_active", true),
         supabase.from("verbal_topics").select("*").eq("is_active", true),
       ]);
@@ -133,37 +157,53 @@ export default function MockTestPage() {
       if (verbalTopicsRes.error) throw verbalTopicsRes.error;
 
       const history = readMockHistory();
-      
-      // For English (DB words): prioritise words not used in recent mocks
       const recentWordSet = new Set(history.wordIds);
-      const allWords = (wordsRes.data || []) as WordRow[];
-      const freshWords = shuffle(allWords.filter((w) => !recentWordSet.has(w.id)));
-      const fallbackWords = shuffle(allWords.filter((w) => recentWordSet.has(w.id)));
+
+      // Filter out any rows with empty synonyms or kid_sentence
+      const validWords = ((wordsRes.data || []) as WordRow[]).filter(
+        (w) =>
+          w.word?.trim() &&
+          Array.isArray(w.synonyms) &&
+          w.synonyms.length > 0 &&
+          w.kid_sentence?.trim()
+      );
+
+      // Prioritise words not used in recent mocks
+      const freshWords = shuffle(
+        validWords.filter((w) => !recentWordSet.has(w.id))
+      );
+      const fallbackWords = shuffle(
+        validWords.filter((w) => recentWordSet.has(w.id))
+      );
       const pickedPool = [...freshWords, ...fallbackWords];
 
       const vocabSlice = pickedPool.slice(0, vocabCount);
-      const fillSlice = pickedPool.slice(vocabCount, vocabCount + fillCount);
+      const usedIds = new Set(vocabSlice.map((w) => w.id));
+      const fillSlice = pickedPool
+        .filter((w) => !usedIds.has(w.id))
+        .slice(0, fillCount);
 
       const englishItems: MockEnglishItem[] = [
-        ...vocabSlice.map((w, i) => ({
-          id: `eng_v_${i}`,
-          kind: "vocab" as const,
-          prompt: w.definition
-            ? `Give a synonym (or the word) matching: "${w.definition}"`
-            : `Write a synonym for the word: "${w.word}"`,
-          answer: w.synonym ? `${w.word} (synonym: ${w.synonym})` : w.word,
-          note: w.definition || undefined,
-        })),
+        ...vocabSlice.map((w, i) => {
+          const isAntonym = w.relation_type === "antonym";
+          const label = isAntonym ? "antonym (opposite)" : "synonym (similar meaning)";
+          const cleanAnswers = w.synonyms
+            .map((s) => s.trim())
+            .filter(Boolean)
+            .join(", ");
+          return {
+            id: `eng_v_${i}`,
+            kind: "vocab" as const,
+            prompt: `Write a ${label} for the word: "${w.word}"`,
+            answer: cleanAnswers,
+          };
+        }),
         ...fillSlice.map((w, i) => {
-          const blanked = w.example_sentence
-            ? w.example_sentence.replace(new RegExp(w.word, "gi"), "_______")
-            : `Complete the word matching "${w.definition || "its meaning"}": ${w.word[0]}${"_".repeat(
-                Math.max(2, w.word.length - 1)
-              )}`;
+          const blanked = blankWordInSentence(w.kid_sentence, w.word);
           return {
             id: `eng_f_${i}`,
             kind: "fillblanks" as const,
-            prompt: blanked,
+            prompt: `Fill in the blank: ${blanked}`,
             answer: w.word,
           };
         }),
@@ -207,22 +247,27 @@ export default function MockTestPage() {
         verbal: (verbalJson.paper?.questions || []) as VerbalQuestion[],
         maths: (mathsJson.paper?.questions || []) as MathsQuestion[],
       });
+
       saveMockHistory({
-  wordIds: [
-    ...history.wordIds,
-    ...vocabSlice.map((w) => w.id),
-    ...fillSlice.map((w) => w.id),
-  ],
-  verbalPrompts: [
-    ...history.verbalPrompts,
-    ...((verbalJson.paper?.questions || []) as VerbalQuestion[]).map((q) => q.prompt),
-  ],
-  mathsPrompts: [
-    ...history.mathsPrompts,
-    ...((mathsJson.paper?.questions || []) as MathsQuestion[]).map((q) => q.prompt),
-  ],
-});
- } catch (err: unknown) {
+        wordIds: [
+          ...history.wordIds,
+          ...vocabSlice.map((w) => w.id),
+          ...fillSlice.map((w) => w.id),
+        ],
+        verbalPrompts: [
+          ...history.verbalPrompts,
+          ...((verbalJson.paper?.questions || []) as VerbalQuestion[]).map(
+            (q) => q.prompt
+          ),
+        ],
+        mathsPrompts: [
+          ...history.mathsPrompts,
+          ...((mathsJson.paper?.questions || []) as MathsQuestion[]).map(
+            (q) => q.prompt
+          ),
+        ],
+      });
+    } catch (err: unknown) {
       console.error("Mock generation error:", err);
       const msg =
         err instanceof Error
@@ -461,7 +506,9 @@ export default function MockTestPage() {
                             <span className="font-extrabold text-slate-500">
                               {g.label}:{" "}
                             </span>
-                            {g.options.map((o) => `${o.code}) ${o.text}`).join("   ")}
+                            {g.options
+                              .map((o) => `${o.code}) ${o.text}`)
+                              .join("   ")}
                           </div>
                         ))}
                       </div>

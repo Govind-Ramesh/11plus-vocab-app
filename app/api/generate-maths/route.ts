@@ -57,15 +57,15 @@ const mathsPaperSchema = {
             description:
               "Short 1-sentence method tip (without giving away the final number).",
           },
-          correct_answer: {
-            type: Type.STRING,
-            description:
-              "Clean canonical answer as a plain integer, decimal, or simplest-form 'a/b' fraction.",
-          },
           step_by_step: {
             type: Type.STRING,
             description:
-              "Clear step-by-step working showing each stage of the calculation so a 10-year-old can learn from mistakes.",
+              "Clear, concise step-by-step working for a 10-year-old. Do NOT think out loud, write 'wait', 'let me check', or revise the question.",
+          },
+          correct_answer: {
+            type: Type.STRING,
+            description:
+              "The exact final answer matching step_by_step, as a plain integer, decimal, or simplest-form 'a/b' fraction.",
           },
         },
         required: [
@@ -210,7 +210,7 @@ export async function POST(req: NextRequest) {
           filePrompt,
         ],
         config: {
-          temperature: 1.0,
+          temperature: 0.2,
           responseMimeType: "application/json",
           responseSchema: mathsPaperSchema,
         },
@@ -267,6 +267,7 @@ export async function POST(req: NextRequest) {
         4. For BODMAS questions, include left-to-right order-of-operations traps (division or multiplication placed after subtraction/addition) and squared numbers combined with multiplication and addition/subtraction when those topics are active.
         5. Make sure every division produces a clean whole number (unless the topic is Fractions) and every fraction answer is written in simplest "a/b" form.
         6. Double-check all arithmetic so 'correct_answer' and 'step_by_step' are 100% mathematically accurate.
+        7. Write 'step_by_step' cleanly with no self-corrections (never write "wait", "let me recalculate", or "let's adjust").
       `;
 
       const response = await generateWithRetry(ai, {

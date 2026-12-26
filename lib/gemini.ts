@@ -1,6 +1,6 @@
 import { GoogleGenAI } from "@google/genai";
 
-export const GEMINI_MODEL = "gemini-3.5-flash-lite";
+export const GEMINI_MODEL = "gemini-3.8-flash";
 
 type GenerateParams = Omit<
   Parameters<GoogleGenAI["models"]["generateContent"]>[0],
