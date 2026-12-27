@@ -46,7 +46,7 @@ function sleep(ms: number) {
 export async function generateWithRetry(
   ai: GoogleGenAI,
   params: GenerateParams,
-  maxAttempts = 10
+  maxAttempts = 3
 ) {
   const model = params.model || GEMINI_MODEL;
   let lastError: unknown;
