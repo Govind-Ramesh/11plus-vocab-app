@@ -5,6 +5,9 @@ import Link from "next/link";
 import { supabase } from "../../lib/supabase";
 import type { VerbalQuestion, VerbalTopic } from "../../lib/verbalTypes";
 
+const PRIORITY_WRONG_LIMIT = 5;
+const MAX_BLANKS = 4;
+
 interface WordRow {
   id: string;
   word: string;
@@ -26,7 +29,9 @@ interface MockEnglishItem {
   id: string;
   kind: "vocab" | "fillblanks";
   prompt: string;
+  maskedWord?: string;
   answer: string;
+  wrongCount?: number;
 }
 
 interface MockPaper {
@@ -43,6 +48,81 @@ function shuffle<T>(arr: T[]): T[] {
     [copy[i], copy[j]] = [copy[j], copy[i]];
   }
   return copy;
+}
+
+function deduplicateByWord(rows: WordRow[]): WordRow[] {
+  const byWord = new Map<string, WordRow>();
+  for (const row of rows) {
+    const key = row.word.trim().toLowerCase();
+    if (!key) continue;
+    const existing = byWord.get(key);
+    if (!existing) {
+      byWord.set(key, row);
+      continue;
+    }
+    if (
+      row.wrong_count > existing.wrong_count ||
+      (row.wrong_count === existing.wrong_count &&
+        existing.relation_type === "antonym" &&
+        row.relation_type === "synonym")
+    ) {
+      byWord.set(key, row);
+    }
+  }
+  return Array.from(byWord.values());
+}
+
+function pickRevealedIndices(word: string): number[] {
+  const letterIndices: number[] = [];
+  for (let i = 0; i < word.length; i++) {
+    if (/[a-z]/i.test(word[i])) letterIndices.push(i);
+  }
+
+  const total = letterIndices.length;
+  if (total === 0) return [];
+
+  // Hide up to half the letters, capped at MAX_BLANKS (4)
+  const targetBlanks = Math.min(
+    MAX_BLANKS,
+    Math.max(1, Math.floor(total * 0.5))
+  );
+  const shuffled = shuffle(letterIndices);
+  const blanked: number[] = [];
+
+  // Prefer non-adjacent blanks so dashes stay spread out across the word
+  for (const idx of shuffled) {
+    if (blanked.length >= targetBlanks) break;
+    if (!blanked.some((b) => Math.abs(b - idx) <= 1)) {
+      blanked.push(idx);
+    }
+  }
+  for (const idx of shuffled) {
+    if (blanked.length >= targetBlanks) break;
+    if (!blanked.includes(idx)) {
+      blanked.push(idx);
+    }
+  }
+
+  const blankedSet = new Set(blanked);
+  return letterIndices.filter((idx) => !blankedSet.has(idx));
+}
+
+function buildMaskedWord(word: string): { masked: string; missingCount: number } {
+  const revealedSet = new Set(pickRevealedIndices(word));
+  let missingCount = 0;
+
+  const masked = word
+    .split("")
+    .map((ch, idx) => {
+      if (ch === " ") return "   ";
+      if (!/[a-z]/i.test(ch)) return ch;
+      if (revealedSet.has(idx)) return ch.toUpperCase();
+      missingCount++;
+      return "_";
+    })
+    .join(" ");
+
+  return { masked, missingCount };
 }
 
 const MOCK_HISTORY_KEY = "11plus_mock_recent_v1";
@@ -96,19 +176,6 @@ function saveMockHistory(next: MockHistory) {
   }
 }
 
-function escapeRegExp(str: string) {
-  return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
-function blankWordInSentence(sentence: string, word: string): string {
-  const regex = new RegExp(`\\b${escapeRegExp(word)}\\b`, "gi");
-  if (regex.test(sentence)) {
-    return sentence.replace(regex, "_______");
-  }
-  // Fallback if word appears with a suffix (e.g., fortified vs fortify)
-  return sentence.replace(new RegExp(escapeRegExp(word), "gi"), "_______");
-}
-
 export default function MockTestPage() {
   const [questionCount, setQuestionCount] = useState<30 | 45 | 60>(30);
   const [generating, setGenerating] = useState(false);
@@ -159,23 +226,44 @@ export default function MockTestPage() {
       const history = readMockHistory();
       const recentWordSet = new Set(history.wordIds);
 
-      // Filter out any rows with empty synonyms or kid_sentence
-      const validWords = ((wordsRes.data || []) as WordRow[]).filter(
-        (w) =>
-          w.word?.trim() &&
-          Array.isArray(w.synonyms) &&
-          w.synonyms.length > 0 &&
-          w.kid_sentence?.trim()
+      // Filter valid rows & deduplicate by word (keeping highest wrong_count)
+      const validWords = deduplicateByWord(
+        ((wordsRes.data || []) as WordRow[])
+          .filter(
+            (w) =>
+              w.word?.trim() &&
+              Array.isArray(w.synonyms) &&
+              w.synonyms.length > 0
+          )
+          .map((w) => ({
+            ...w,
+            relation_type:
+              w.relation_type === "antonym" ? "antonym" : "synonym",
+            wrong_count: w.wrong_count ?? 0,
+          }))
       );
 
-      // Prioritise words not used in recent mocks
-      const freshWords = shuffle(
-        validWords.filter((w) => !recentWordSet.has(w.id))
+      // Always prioritise top 5 wrongly answered words first
+      const topWrong = validWords
+        .filter((w) => w.wrong_count > 0)
+        .sort((a, b) => b.wrong_count - a.wrong_count)
+        .slice(0, PRIORITY_WRONG_LIMIT);
+      const topWrongIds = new Set(topWrong.map((w) => w.id));
+
+      const remainingPool = validWords.filter((w) => !topWrongIds.has(w.id));
+      const freshRemaining = shuffle(
+        remainingPool.filter((w) => !recentWordSet.has(w.id))
       );
-      const fallbackWords = shuffle(
-        validWords.filter((w) => recentWordSet.has(w.id))
+      const fallbackRemaining = shuffle(
+        remainingPool.filter((w) => recentWordSet.has(w.id))
       );
-      const pickedPool = [...freshWords, ...fallbackWords];
+
+      // Combine: Top 5 wrong words first, then fresh non-recent words, then fallback
+      const pickedPool = [
+        ...shuffle(topWrong),
+        ...freshRemaining,
+        ...fallbackRemaining,
+      ];
 
       const vocabSlice = pickedPool.slice(0, vocabCount);
       const usedIds = new Set(vocabSlice.map((w) => w.id));
@@ -186,7 +274,9 @@ export default function MockTestPage() {
       const englishItems: MockEnglishItem[] = [
         ...vocabSlice.map((w, i) => {
           const isAntonym = w.relation_type === "antonym";
-          const label = isAntonym ? "antonym (opposite)" : "synonym (similar meaning)";
+          const label = isAntonym
+            ? "antonym (opposite)"
+            : "synonym (similar meaning)";
           const cleanAnswers = w.synonyms
             .map((s) => s.trim())
             .filter(Boolean)
@@ -196,15 +286,20 @@ export default function MockTestPage() {
             kind: "vocab" as const,
             prompt: `Write a ${label} for the word: "${w.word}"`,
             answer: cleanAnswers,
+            wrongCount: w.wrong_count,
           };
         }),
         ...fillSlice.map((w, i) => {
-          const blanked = blankWordInSentence(w.kid_sentence, w.word);
+          const { masked, missingCount } = buildMaskedWord(w.word);
           return {
             id: `eng_f_${i}`,
             kind: "fillblanks" as const,
-            prompt: `Fill in the blank: ${blanked}`,
-            answer: w.word,
+            prompt: `Fill in the ${missingCount} missing ${
+              missingCount === 1 ? "letter" : "letters"
+            }:`,
+            maskedWord: masked,
+            answer: w.word.toUpperCase(),
+            wrongCount: w.wrong_count,
           };
         }),
       ];
@@ -454,12 +549,26 @@ export default function MockTestPage() {
                   key={q.id}
                   className="border-b border-slate-100 pb-4 last:border-0 last:pb-0"
                 >
-                  <p className="text-sm font-bold text-slate-900">
-                    <span className="mr-2 rounded-md bg-indigo-100 px-2 py-0.5 text-xs font-extrabold text-indigo-800">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="rounded-md bg-indigo-100 px-2 py-0.5 text-xs font-extrabold text-indigo-800">
                       Q{idx + 1}
                     </span>
-                    {q.prompt}
-                  </p>
+                    <p className="text-sm font-bold text-slate-900">
+                      {q.prompt}
+                    </p>
+                    {q.wrongCount && q.wrongCount > 0 ? (
+                      <span className="rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-bold text-amber-800">
+                        🎯 Tricky Word
+                      </span>
+                    ) : null}
+                  </div>
+
+                  {q.maskedWord && (
+                    <p className="mt-2 rounded-xl border border-slate-200 bg-slate-50 px-4 py-2.5 font-mono text-lg font-black tracking-[0.25em] text-indigo-900 sm:text-xl">
+                      {q.maskedWord}
+                    </p>
+                  )}
+
                   {answersRevealed && (
                     <div className="mt-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs font-bold text-emerald-950">
                       Answer: {q.answer}

@@ -20,12 +20,25 @@ const SUBJECT_TABS = [
   { id: "comprehension", label: "Comprehension", icon: "📖" },
   { id: "maths", label: "Maths", icon: "🔢" },
   { id: "verbal", label: "Verbal", icon: "🧠" },
+  { id: "mock", label: "Mock Tests", icon: "📝" },
   { id: "all", label: "All Subjects", icon: "🌟" },
 ] as const;
 
+const MOCK_PRESETS = [30, 45, 60] as const;
+
 function normalizeSubjectKey(raw: string): string {
   const cleaned = (raw || "").toLowerCase().trim();
-  return cleaned === "math" ? "maths" : cleaned;
+  if (cleaned === "math") return "maths";
+  if (cleaned === "mock test" || cleaned === "mock_test") return "mock";
+  return cleaned;
+}
+
+function getTodayInputValue(): string {
+  const now = new Date();
+  const year = now.getFullYear();
+  const month = String(now.getMonth() + 1).padStart(2, "0");
+  const day = String(now.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
 }
 
 function formatShortDate(iso: string) {
@@ -94,6 +107,14 @@ function ProgressDashboard() {
   const [error, setError] = useState<string | null>(null);
   const [hoveredId, setHoveredId] = useState<string | null>(null);
 
+  // Manual Mock Test mark entry state
+  const [mockScore, setMockScore] = useState<string>("");
+  const [mockTotal, setMockTotal] = useState<string>("30");
+  const [mockDate, setMockDate] = useState<string>(() => getTodayInputValue());
+  const [savingMock, setSavingMock] = useState(false);
+  const [mockError, setMockError] = useState<string | null>(null);
+  const [mockSuccess, setMockSuccess] = useState<string | null>(null);
+
   useEffect(() => {
     async function fetchSessions() {
       setLoading(true);
@@ -122,6 +143,118 @@ function ProgressDashboard() {
 
     fetchSessions();
   }, []);
+
+  const previewPct = useMemo(() => {
+    const s = Number(mockScore);
+    const t = Number(mockTotal);
+    if (
+      mockScore.trim() === "" ||
+      mockTotal.trim() === "" ||
+      !Number.isInteger(s) ||
+      !Number.isInteger(t) ||
+      t <= 0 ||
+      s < 0 ||
+      s > t
+    ) {
+      return null;
+    }
+    return Math.round((s / t) * 100);
+  }, [mockScore, mockTotal]);
+
+  async function handleSaveMockScore(e: React.FormEvent) {
+    e.preventDefault();
+    setMockError(null);
+    setMockSuccess(null);
+
+    const parsedScore = Number(mockScore);
+    const parsedTotal = Number(mockTotal);
+
+    if (
+      mockTotal.trim() === "" ||
+      !Number.isInteger(parsedTotal) ||
+      parsedTotal < 1
+    ) {
+      setMockError("Enter a valid whole number for total questions (at least 1).");
+      return;
+    }
+    if (
+      mockScore.trim() === "" ||
+      !Number.isInteger(parsedScore) ||
+      parsedScore < 0
+    ) {
+      setMockError("Enter a valid whole number for marks scored (0 or higher).");
+      return;
+    }
+    if (parsedScore > parsedTotal) {
+      setMockError("Marks scored cannot be greater than total questions.");
+      return;
+    }
+
+    setSavingMock(true);
+
+    try {
+      const payload: {
+        subject: string;
+        score: number;
+        total_questions: number;
+        created_at?: string;
+      } = {
+        subject: "mock",
+        score: parsedScore,
+        total_questions: parsedTotal,
+      };
+
+      if (mockDate && mockDate !== getTodayInputValue()) {
+        payload.created_at = new Date(`${mockDate}T12:00:00`).toISOString();
+      }
+
+      const { data, error: insertError } = await supabase
+        .from("quiz_sessions")
+        .insert(payload)
+        .select("id, subject, score, total_questions, percentage, created_at")
+        .single();
+
+      if (insertError) throw insertError;
+
+      const savedRow = data as QuizSessionRow;
+      const normalizedRow: QuizSessionRow = {
+        ...savedRow,
+        percentage:
+          typeof savedRow.percentage === "number"
+            ? savedRow.percentage
+            : Math.round((savedRow.score / savedRow.total_questions) * 100),
+      };
+
+      setSessions((prev) =>
+        [normalizedRow, ...prev].sort(
+          (a, b) =>
+            new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
+        )
+      );
+      setMockScore("");
+      setMockDate(getTodayInputValue());
+      setMockSuccess(
+        `Saved ${normalizedRow.score}/${normalizedRow.total_questions} (${normalizedRow.percentage}%) to Mock Tests progress!`
+      );
+    } catch (err: unknown) {
+      const rawMsg =
+        err instanceof Error
+          ? err.message
+          : typeof err === "object" && err !== null && "message" in err
+          ? String((err as { message: unknown }).message)
+          : "Could not save mock test marks.";
+
+      if (rawMsg.toLowerCase().includes("check constraint")) {
+        setMockError(
+          `${rawMsg} — update the quiz_sessions subject check constraint in Supabase to allow 'mock'.`
+        );
+      } else {
+        setMockError(rawMsg);
+      }
+    } finally {
+      setSavingMock(false);
+    }
+  }
 
   const filteredSessions = useMemo(() => {
     if (selectedSubject === "all") return sessions;
@@ -185,19 +318,21 @@ function ProgressDashboard() {
           </p>
         </div>
 
-        <Link
-          href="/quiz"
-          className="inline-flex items-center justify-center rounded-xl bg-indigo-600 px-5 py-2.5 text-sm font-bold text-white shadow-sm transition hover:bg-indigo-700"
-        >
-          Practice Quiz
-        </Link>
-        <Link
-        href="/mock"
-        className="rounded-xl border border-indigo-200 bg-indigo-50 px-4 py-2.5 text-sm font-extrabold text-indigo-700 transition hover:bg-indigo-100"
-        >
-          Mock Test
+        <div className="flex flex-wrap items-center gap-2.5">
+          <Link
+            href="/quiz"
+            className="inline-flex items-center justify-center rounded-xl bg-indigo-600 px-5 py-2.5 text-sm font-bold text-white shadow-sm transition hover:bg-indigo-700"
+          >
+            Practice Quiz
           </Link>
-          </div>
+          <Link
+            href="/mock"
+            className="inline-flex items-center justify-center rounded-xl border border-indigo-200 bg-indigo-50 px-4 py-2.5 text-sm font-extrabold text-indigo-700 transition hover:bg-indigo-100"
+          >
+            Mock Test
+          </Link>
+        </div>
+      </div>
 
       {/* Optional TOTP MFA & Sign Out All Devices */}
       <div className="mt-5">
@@ -212,7 +347,11 @@ function ProgressDashboard() {
             <button
               key={tab.id}
               type="button"
-              onClick={() => setSelectedSubject(tab.id)}
+              onClick={() => {
+                setSelectedSubject(tab.id);
+                setMockError(null);
+                setMockSuccess(null);
+              }}
               className={`flex items-center gap-1.5 rounded-full px-4 py-2 text-sm font-bold transition ${
                 active
                   ? "bg-indigo-600 text-white shadow-sm"
@@ -225,6 +364,141 @@ function ProgressDashboard() {
           );
         })}
       </div>
+
+      {/* Record Mock Test Marks Card (Mock Tests tab only) */}
+      {selectedSubject === "mock" && (
+        <section className="mt-6 rounded-3xl border border-indigo-100 bg-white p-6 shadow-sm">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-lg font-extrabold text-slate-900">
+                📝 Enter Mock Test Marks
+              </h2>
+              <p className="mt-0.5 text-xs text-slate-600">
+                After marking your child&apos;s notebook answers against the mock paper key, save the score here.
+              </p>
+            </div>
+            {previewPct !== null && (
+              <span className="rounded-full bg-indigo-50 px-3 py-1 text-sm font-extrabold text-indigo-700">
+                {previewPct}%
+              </span>
+            )}
+          </div>
+
+          <form onSubmit={handleSaveMockScore} className="mt-4 space-y-4">
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+              <div>
+                <label
+                  htmlFor="mock-score"
+                  className="block text-xs font-bold uppercase tracking-wider text-slate-500"
+                >
+                  Marks Scored
+                </label>
+                <input
+                  id="mock-score"
+                  type="number"
+                  min={0}
+                  max={Number(mockTotal) || undefined}
+                  step={1}
+                  inputMode="numeric"
+                  value={mockScore}
+                  onChange={(e) => {
+                    setMockScore(e.target.value);
+                    setMockError(null);
+                    setMockSuccess(null);
+                  }}
+                  placeholder="e.g. 24"
+                  className="mt-1.5 w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-base font-bold text-slate-900 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="mock-total"
+                  className="block text-xs font-bold uppercase tracking-wider text-slate-500"
+                >
+                  Total Questions
+                </label>
+                <input
+                  id="mock-total"
+                  type="number"
+                  min={1}
+                  step={1}
+                  inputMode="numeric"
+                  value={mockTotal}
+                  onChange={(e) => {
+                    setMockTotal(e.target.value);
+                    setMockError(null);
+                    setMockSuccess(null);
+                  }}
+                  placeholder="e.g. 30"
+                  className="mt-1.5 w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-base font-bold text-slate-900 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
+                />
+                <div className="mt-2 flex gap-1.5">
+                  {MOCK_PRESETS.map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() => {
+                        setMockTotal(String(preset));
+                        setMockError(null);
+                        setMockSuccess(null);
+                      }}
+                      className={`rounded-lg px-2.5 py-1 text-xs font-bold transition ${
+                        mockTotal === String(preset)
+                          ? "bg-indigo-600 text-white"
+                          : "border border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100"
+                      }`}
+                    >
+                      {preset} Qs
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="mock-date"
+                  className="block text-xs font-bold uppercase tracking-wider text-slate-500"
+                >
+                  Test Date
+                </label>
+                <input
+                  id="mock-date"
+                  type="date"
+                  max={getTodayInputValue()}
+                  value={mockDate}
+                  onChange={(e) => {
+                    setMockDate(e.target.value);
+                    setMockError(null);
+                    setMockSuccess(null);
+                  }}
+                  className="mt-1.5 w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm font-semibold text-slate-900 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
+                />
+              </div>
+            </div>
+
+            {mockError && (
+              <div className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-bold text-rose-700">
+                {mockError}
+              </div>
+            )}
+
+            {mockSuccess && (
+              <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs font-bold text-emerald-800">
+                ✓ {mockSuccess}
+              </div>
+            )}
+
+            <button
+              type="submit"
+              disabled={savingMock}
+              className="w-full rounded-xl bg-indigo-600 px-5 py-3 text-sm font-extrabold text-white shadow-sm transition hover:bg-indigo-700 disabled:opacity-50 sm:w-auto"
+            >
+              {savingMock ? "Saving Marks..." : "Save Mock Test Score"}
+            </button>
+          </form>
+        </section>
+      )}
 
       {loading && (
         <div className="mt-10 rounded-2xl border border-slate-200 bg-white p-10 text-center text-sm font-medium text-slate-500">
@@ -241,20 +515,22 @@ function ProgressDashboard() {
       {!loading && !error && filteredSessions.length === 0 && (
         <div className="mt-8 rounded-3xl border border-slate-200 bg-white p-10 text-center shadow-sm">
           <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-full bg-indigo-50 text-3xl">
-            🌟
+            {selectedSubject === "mock" ? "📝" : "🌟"}
           </div>
           <h2 className="mt-4 text-xl font-extrabold text-slate-900">
             No {selectedSubject === "all" ? "" : getSubjectLabel(selectedSubject)}{" "}
             sessions recorded yet!
           </h2>
           <p className="mx-auto mt-2 max-w-md text-sm text-slate-600">
-            Complete a practice quiz and your score will appear here automatically.
+            {selectedSubject === "mock"
+              ? "Enter your child's marks in the form above after completing a mock paper, and your mock progress chart will appear right here."
+              : "Complete a practice quiz and your score will appear here automatically."}
           </p>
           <Link
-            href="/quiz"
+            href={selectedSubject === "mock" ? "/mock" : "/quiz"}
             className="mt-6 inline-block rounded-xl bg-indigo-600 px-6 py-3 text-sm font-bold text-white hover:bg-indigo-700"
           >
-            Take Your First Quiz
+            {selectedSubject === "mock" ? "Start a Mock Test" : "Take Your First Quiz"}
           </Link>
         </div>
       )}
@@ -350,7 +626,9 @@ function ProgressDashboard() {
                   .
                 </p>
                 <p className="mt-1 text-xs text-indigo-800">
-                  Finish one more practice quiz to unlock your side-by-side test comparison!
+                  {selectedSubject === "mock"
+                    ? "Save one more mock test score to unlock your side-by-side comparison!"
+                    : "Finish one more practice quiz to unlock your side-by-side test comparison!"}
                 </p>
               </div>
             )}
@@ -391,7 +669,9 @@ function ProgressDashboard() {
               <p className="mt-1 text-3xl font-black text-slate-900">
                 {stats.totalSessions}
               </p>
-              <p className="mt-1 text-xs text-slate-500">Practice sessions</p>
+              <p className="mt-1 text-xs text-slate-500">
+                {selectedSubject === "mock" ? "Mock papers" : "Practice sessions"}
+              </p>
             </div>
 
             <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
@@ -493,7 +773,9 @@ function ProgressDashboard() {
           {/* Recent Practice Sessions List */}
           <section className="rounded-3xl border border-slate-200 bg-white p-6 shadow-sm">
             <h2 className="text-lg font-extrabold text-slate-900">
-              🏅 Recent Practice Sessions
+              {selectedSubject === "mock"
+                ? "🏅 Recent Mock Tests"
+                : "🏅 Recent Practice Sessions"}
             </h2>
             <div className="mt-4 divide-y divide-slate-100">
               {filteredSessions.map((session, idx) => (
