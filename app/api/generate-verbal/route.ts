@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { GoogleGenAI } from "@google/genai";
 import { randomUUID } from "crypto";
 import { generateWithRetry } from "../../../lib/gemini";
+import { checkBotId } from "botid/server";
 import type {
   VerbalOption,
   VerbalOptionGroup,
@@ -330,6 +331,11 @@ ${JSON.stringify(slotList, null, 2)}`;
 }
 
 export async function POST(req: NextRequest) {
+  const { isBot, classificationCategory } = await checkBotId();
+  if (isBot) {
+    console.warn("Blocked by BotID", { classificationCategory });
+    return NextResponse.json({ error: "Access denied" }, { status: 403 });
+  }
   try {
     const apiKey = process.env.GEMINI_API_KEY;
     if (!apiKey) {

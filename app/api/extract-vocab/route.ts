@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { GoogleGenAI, Type } from "@google/genai";
 import { requireParent } from "../../../lib/requireParent";
+import { checkBotId } from "botid/server";
+import { GEMINI_MODEL } from "../../../lib/gemini";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
@@ -157,6 +159,12 @@ export async function POST(req: NextRequest) {
     const auth = await requireParent(req);
     if (!auth.ok) return auth.response;
 
+      const { isBot, classificationCategory } = await checkBotId();
+  if (isBot) {
+    console.warn("Blocked by BotID", { classificationCategory });
+    return NextResponse.json({ error: "Access denied" }, { status: 403 });
+  }
+
     const apiKey = process.env.GEMINI_API_KEY;
     if (!apiKey) {
       return NextResponse.json(
@@ -212,7 +220,7 @@ export async function POST(req: NextRequest) {
       `;
 
       const response = await ai.models.generateContent({
-        model: "gemini-3.8-flash",
+        model: GEMINI_MODEL,
         contents: [
           {
             inlineData: {

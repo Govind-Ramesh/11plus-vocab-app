@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { GoogleGenAI, Type } from "@google/genai";
 import { generateWithRetry } from "../../../lib/gemini";
+import { checkBotId } from "botid/server";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
@@ -41,6 +42,11 @@ function normalize(text: string): string {
 }
 
 export async function POST(req: NextRequest) {
+  const { isBot, classificationCategory } = await checkBotId();
+  if (isBot) {
+    console.warn("Blocked by BotID", { classificationCategory });
+    return NextResponse.json({ error: "Access denied" }, { status: 403 });
+  }
   try {
     const body = await req.json();
     const passage: string = String(body.passage || "");

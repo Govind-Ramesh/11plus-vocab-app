@@ -1,10 +1,16 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import { requireParent } from "../../../lib/requireParent";
+import { checkBotId } from "botid/server";
 
 export const runtime = "nodejs";
 
 export async function POST(req: NextRequest) {
+  const { isBot, classificationCategory } = await checkBotId();
+  if (isBot) {
+    console.warn("Blocked by BotID", { classificationCategory });
+    return NextResponse.json({ error: "Access denied" }, { status: 403 });
+  }
   try {
     const auth = await requireParent(req);
     if (!auth.ok) return auth.response;
