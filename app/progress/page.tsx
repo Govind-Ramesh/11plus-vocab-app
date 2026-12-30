@@ -24,7 +24,7 @@ const SUBJECT_TABS = [
   { id: "all", label: "All Subjects", icon: "🌟" },
 ] as const;
 
-const MOCK_PRESETS = [30, 45, 60] as const;
+const MOCK_PRESETS = [34, 50, 66] as const;
 
 function normalizeSubjectKey(raw: string): string {
   const cleaned = (raw || "").toLowerCase().trim();
@@ -109,7 +109,7 @@ function ProgressDashboard() {
 
   // Manual Mock Test mark entry state
   const [mockScore, setMockScore] = useState<string>("");
-  const [mockTotal, setMockTotal] = useState<string>("30");
+  const [mockTotal, setMockTotal] = useState<string>("34");
   const [mockDate, setMockDate] = useState<string>(() => getTodayInputValue());
   const [savingMock, setSavingMock] = useState(false);
   const [mockError, setMockError] = useState<string | null>(null);
@@ -430,7 +430,7 @@ function ProgressDashboard() {
                     setMockError(null);
                     setMockSuccess(null);
                   }}
-                  placeholder="e.g. 30"
+                  placeholder="e.g. 34"
                   className="mt-1.5 w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-base font-bold text-slate-900 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
                 />
                 <div className="mt-2 flex gap-1.5">

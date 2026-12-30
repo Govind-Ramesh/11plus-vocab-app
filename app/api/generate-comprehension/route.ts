@@ -8,132 +8,144 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
 
-const comprehensionSchema = {
-  type: Type.OBJECT,
-  properties: {
-    title: {
-      type: Type.STRING,
-      description: "Title of the passage or poem.",
-    },
-    genre: {
-      type: Type.STRING,
-      description: "One of: fiction, non-fiction, poetry",
-    },
-    author_or_source: {
-      type: Type.STRING,
-      description: "Author name or '11+ Practice Passage'.",
-    },
-    passage: {
-      type: Type.STRING,
-      description:
-        "Full original reading passage (320-450 words). Separate paragraphs or stanzas with double newlines (\\n\\n). For non-fiction, prefix section headings with '## '.",
-    },
-    glossary: {
-      type: Type.ARRAY,
-      description:
-        "Optional 0-3 tricky vocabulary definitions shown at the bottom of the passage.",
-      items: {
-        type: Type.OBJECT,
-        properties: {
-          term: { type: Type.STRING },
-          definition: { type: Type.STRING },
-        },
-        required: ["term", "definition"],
+function buildComprehensionSchema(questionCount: number, isMini: boolean) {
+  return {
+    type: Type.OBJECT,
+    properties: {
+      title: {
+        type: Type.STRING,
+        description: "Title of the passage or poem.",
       },
-    },
-    questions: {
-      type: Type.ARRAY,
-      description:
-        "12 questions ordered across Challenge 1, Challenge 2, and Challenge 3.",
-      items: {
-        type: Type.OBJECT,
-        properties: {
-          id: {
-            type: Type.STRING,
-            description: "Unique ID like c1_q1, c2_q1, c3_q1",
+      genre: {
+        type: Type.STRING,
+        description: "One of: fiction, non-fiction, poetry",
+      },
+      author_or_source: {
+        type: Type.STRING,
+        description: "Author name or '11+ Practice Passage'.",
+      },
+      passage: {
+        type: Type.STRING,
+        description: isMini
+          ? "Short original reading passage (140-190 words). Separate paragraphs or stanzas with double newlines (\\n\\n). For non-fiction, prefix section headings with '## '."
+          : "Full original reading passage (320-450 words). Separate paragraphs or stanzas with double newlines (\\n\\n). For non-fiction, prefix section headings with '## '.",
+      },
+      glossary: {
+        type: Type.ARRAY,
+        description: isMini
+          ? "Optional 0-2 tricky vocabulary definitions shown at the bottom of the passage."
+          : "Optional 0-3 tricky vocabulary definitions shown at the bottom of the passage.",
+        items: {
+          type: Type.OBJECT,
+          properties: {
+            term: { type: Type.STRING },
+            definition: { type: Type.STRING },
           },
-          challenge: {
-            type: Type.INTEGER,
-            description: "1 for Challenge 1, 2 for Challenge 2, 3 for Challenge 3",
-          },
-          question_number: {
-            type: Type.INTEGER,
-            description: "Question number within that challenge (1, 2, 3, 4)",
-          },
-          type: {
-            type: Type.STRING,
-            description:
-              "Must be one of: 'mcq' (tick one option), 'true_false' (4-row True/False grid), 'find_and_copy' (exact word/phrase or short fact), or 'short_answer' (inference, phrase meaning, character intent, evidence, or prediction)",
-          },
-          prompt: {
-            type: Type.STRING,
-            description: "The exact question text shown to the student.",
-          },
-          marks: {
-            type: Type.INTEGER,
-            description: "Marks available (1 or 2).",
-          },
-          options: {
-            type: Type.ARRAY,
-            items: { type: Type.STRING },
-            description:
-              "For 'mcq' only: 4 answer choices. Empty array for other types.",
-          },
-          correct_option: {
-            type: Type.STRING,
-            description:
-              "For 'mcq' only: exact string matching the right option.",
-          },
-          statements: {
-            type: Type.ARRAY,
-            description:
-              "For 'true_false' only: 4 statements with boolean answers. Empty array for other types.",
-            items: {
-              type: Type.OBJECT,
-              properties: {
-                text: { type: Type.STRING },
-                answer: { type: Type.BOOLEAN },
+          required: ["term", "definition"],
+        },
+      },
+      questions: {
+        type: Type.ARRAY,
+        description: isMini
+          ? `Exactly ${questionCount} short 1-mark questions covering literal retrieval, vocabulary in context, inference, and prediction/evidence.`
+          : "12 questions ordered across Challenge 1, Challenge 2, and Challenge 3.",
+        items: {
+          type: Type.OBJECT,
+          properties: {
+            id: {
+              type: Type.STRING,
+              description: isMini
+                ? "Unique ID like mini_q1, mini_q2, mini_q3"
+                : "Unique ID like c1_q1, c2_q1, c3_q1",
+            },
+            challenge: {
+              type: Type.INTEGER,
+              description: "1 for Challenge 1, 2 for Challenge 2, 3 for Challenge 3",
+            },
+            question_number: {
+              type: Type.INTEGER,
+              description: isMini
+                ? `Sequential question number from 1 to ${questionCount}`
+                : "Question number within that challenge (1, 2, 3, 4)",
+            },
+            type: {
+              type: Type.STRING,
+              description: isMini
+                ? "Must be one of: 'mcq' (tick one option), 'find_and_copy' (exact word/phrase or short fact), or 'short_answer' (inference, phrase meaning, evidence, or prediction)"
+                : "Must be one of: 'mcq' (tick one option), 'true_false' (4-row True/False grid), 'find_and_copy' (exact word/phrase or short fact), or 'short_answer' (inference, phrase meaning, character intent, evidence, or prediction)",
+            },
+            prompt: {
+              type: Type.STRING,
+              description: "The exact question text shown to the student.",
+            },
+            marks: {
+              type: Type.INTEGER,
+              description: isMini
+                ? "Always 1 mark per question."
+                : "Marks available (1 or 2).",
+            },
+            options: {
+              type: Type.ARRAY,
+              items: { type: Type.STRING },
+              description:
+                "For 'mcq' only: 4 answer choices. Empty array for other types.",
+            },
+            correct_option: {
+              type: Type.STRING,
+              description:
+                "For 'mcq' only: exact string matching the right option.",
+            },
+            statements: {
+              type: Type.ARRAY,
+              description:
+                "For 'true_false' only: 4 statements with boolean answers. Empty array for other types.",
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  text: { type: Type.STRING },
+                  answer: { type: Type.BOOLEAN },
+                },
+                required: ["text", "answer"],
               },
-              required: ["text", "answer"],
+            },
+            acceptable_answers: {
+              type: Type.ARRAY,
+              items: { type: Type.STRING },
+              description:
+                "For 'find_and_copy': exact word(s)/phrases accepted. For 'short_answer': key points required for full marks.",
+            },
+            model_answer: {
+              type: Type.STRING,
+              description:
+                "Clear, kid-friendly model answer and explanation shown after grading.",
             },
           },
-          acceptable_answers: {
-            type: Type.ARRAY,
-            items: { type: Type.STRING },
-            description:
-              "For 'find_and_copy': exact word(s)/phrases accepted. For 'short_answer': key points required for full marks.",
-          },
-          model_answer: {
-            type: Type.STRING,
-            description:
-              "Clear, kid-friendly model answer and explanation shown after grading.",
-          },
+          required: [
+            "id",
+            "challenge",
+            "question_number",
+            "type",
+            "prompt",
+            "marks",
+            "options",
+            "correct_option",
+            "statements",
+            "acceptable_answers",
+            "model_answer",
+          ],
         },
-        required: [
-          "id",
-          "challenge",
-          "question_number",
-          "type",
-          "prompt",
-          "marks",
-          "options",
-          "correct_option",
-          "statements",
-          "acceptable_answers",
-          "model_answer",
-        ],
       },
     },
-  },
-  required: [
-    "title",
-    "genre",
-    "author_or_source",
-    "passage",
-    "glossary",
-    "questions",
-  ],
-};
+    required: [
+      "title",
+      "genre",
+      "author_or_source",
+      "passage",
+      "glossary",
+      "questions",
+    ],
+  };
+}
 
 const BASE_BLUEPRINT = `
 You are an expert UK 11+ and KS2 English comprehension author.
@@ -161,6 +173,35 @@ Question Paper Structure (4 questions per Challenge, 12 questions total):
   - Q3: 'short_answer' (1 mark) — overall theme, summary, or lasting impact.
   - Q4: 'short_answer' (2 marks) — open-ended prediction or personal evaluation ("What do you think might happen next? Give a reason based on the text.").
 `;
+
+function buildMiniBlueprint(questionCount: number): string {
+  const questionPlan = [
+    `- Q1 (challenge: 1, marks: 1): 'find_and_copy' — literal fact retrieval from the passage.`,
+    `- Q2 (challenge: 1, marks: 1): 'mcq' — "Which of these words is closest in meaning to '...' in this sentence?" with 4 distinct options.`,
+    `- Q3 (challenge: 1, marks: 1): 'find_and_copy' — "Find and copy a word or phrase that shows..."`,
+    `- Q4 (challenge: 2, marks: 1): 'short_answer' — inference or figurative language meaning in context.`,
+    `- Q5 (challenge: 2, marks: 1): 'short_answer' — evidence-backed inference or character/author intent ("Why do you think...? Give one clue from the text.").`,
+    `- Q6 (challenge: 3, marks: 1): 'short_answer' — overall theme, summary, or prediction based on the text.`,
+    `- Q7 (challenge: 2, marks: 1): 'mcq' — another vocabulary or author-choice question with 4 distinct options.`,
+    `- Q8 (challenge: 3, marks: 1): 'short_answer' — quick reflection or alternative explanation backed by the passage.`,
+  ]
+    .slice(0, questionCount)
+    .join("\n");
+
+  return `
+You are an expert UK 11+ and KS2 English comprehension author.
+Create a BRAND-NEW, original MINI reading comprehension passage (140-190 words) for a 10-11 year old student, suitable for a notebook mock exam paper, plus EXACTLY ${questionCount} short questions (1 mark each).
+
+Passage Formatting Rules:
+- Keep it concise (140-190 words total) so it fits neatly inside a combined mock test.
+- If 'non-fiction': Write 2-3 short informative paragraphs with clear section subheadings prefixed by '## '.
+- If 'fiction': Write 2-3 vivid narrative paragraphs with rich verbs and figurative language, plus 0-2 glossary terms for tricky words.
+- If 'poetry': Write 3 short rhyming/rhythmic stanzas (4 lines each) separated by '\\n\\n' using similes, personification, and imagery.
+
+Question Paper Rules (EXACTLY ${questionCount} questions, marks = 1 for every question, empty statements array):
+${questionPlan}
+`;
+}
 
 const THEME_POOLS: Record<string, string[]> = {
   fiction: [
@@ -333,20 +374,31 @@ export async function POST(req: NextRequest) {
         config: {
           temperature: 1.0,
           responseMimeType: "application/json",
-          responseSchema: comprehensionSchema,
+          responseSchema: buildComprehensionSchema(12, false),
         },
       });
 
       generatedData = cleanJson(response.text);
     } else {
       const body = await req.json();
+      const isMini = body.mode === "mini";
+      const miniCount = Math.min(
+        8,
+        Math.max(3, Math.round(Number(body.questionCount) || 4))
+      );
       const genre = String(body.genre || "fiction").toLowerCase();
       const topic = String(body.topic || "").trim();
       const avoidPassages = sanitizeAvoidList(body.avoidPassages);
       const variationCue = buildVariationCue(genre, Boolean(topic));
 
+      const blueprint = isMini ? buildMiniBlueprint(miniCount) : BASE_BLUEPRINT;
+      const schema = buildComprehensionSchema(
+        isMini ? miniCount : 12,
+        isMini
+      );
+
       const prompt = `
-        ${BASE_BLUEPRINT}
+        ${blueprint}
 
         Requested Genre: ${genre}
         ${
@@ -363,7 +415,7 @@ export async function POST(req: NextRequest) {
         config: {
           temperature: 1.0,
           responseMimeType: "application/json",
-          responseSchema: comprehensionSchema,
+          responseSchema: schema,
         },
       });
 

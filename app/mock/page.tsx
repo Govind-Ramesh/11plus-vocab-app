@@ -8,6 +8,14 @@ import type { VerbalQuestion, VerbalTopic } from "../../lib/verbalTypes";
 const PRIORITY_WRONG_LIMIT = 5;
 const MAX_BLANKS = 4;
 
+const MINI_COMP_COUNTS: Record<30 | 45 | 60, number> = {
+  30: 4,
+  45: 5,
+  60: 6,
+};
+
+const COMP_GENRES = ["fiction", "non-fiction", "poetry"] as const;
+
 interface WordRow {
   id: string;
   word: string;
@@ -34,9 +42,44 @@ interface MockEnglishItem {
   wrongCount?: number;
 }
 
+interface ComprehensionGlossaryItem {
+  term: string;
+  definition: string;
+}
+
+interface ComprehensionStatement {
+  text: string;
+  answer: boolean;
+}
+
+interface ComprehensionQuestion {
+  id: string;
+  challenge: number;
+  question_number: number;
+  type: "mcq" | "true_false" | "find_and_copy" | "short_answer";
+  prompt: string;
+  marks: number;
+  options: string[];
+  correct_option: string;
+  statements: ComprehensionStatement[];
+  acceptable_answers: string[];
+  model_answer: string;
+}
+
+interface MiniComprehension {
+  title: string;
+  genre: string;
+  author_or_source: string;
+  passage: string;
+  glossary: ComprehensionGlossaryItem[];
+  questions: ComprehensionQuestion[];
+  total_marks: number;
+}
+
 interface MockPaper {
-  total: 30 | 45 | 60;
+  total: number;
   english: MockEnglishItem[];
+  comprehension: MiniComprehension;
   verbal: VerbalQuestion[];
   maths: MathsQuestion[];
 }
@@ -125,25 +168,66 @@ function buildMaskedWord(word: string): { masked: string; missingCount: number }
   return { masked, missingCount };
 }
 
+function renderPassageBlocks(passage: string) {
+  return passage
+    .split(/\n{2,}/)
+    .map((block) => block.trim())
+    .filter(Boolean)
+    .map((block, idx) => {
+      if (block.startsWith("## ")) {
+        return (
+          <h5
+            key={`p-${idx}`}
+            className="mt-4 text-sm font-extrabold text-slate-900 first:mt-0"
+          >
+            {block.replace(/^##\s+/, "")}
+          </h5>
+        );
+      }
+      return (
+        <p
+          key={`p-${idx}`}
+          className="mt-2.5 whitespace-pre-line text-sm leading-relaxed text-slate-800 first:mt-0"
+        >
+          {block}
+        </p>
+      );
+    });
+}
+
+function formatMcqAnswer(q: ComprehensionQuestion): string {
+  const matchIdx = (q.options || []).findIndex(
+    (opt) => opt.trim().toLowerCase() === (q.correct_option || "").trim().toLowerCase()
+  );
+  if (matchIdx >= 0) {
+    return `${String.fromCharCode(65 + matchIdx)}) ${q.correct_option}`;
+  }
+  return q.correct_option;
+}
+
 const MOCK_HISTORY_KEY = "11plus_mock_recent_v1";
 const MAX_MOCK_HISTORY = 90;
 
 interface MockHistory {
   wordIds: string[];
+  compTitles: string[];
   verbalPrompts: string[];
   mathsPrompts: string[];
 }
 
 function readMockHistory(): MockHistory {
   if (typeof window === "undefined") {
-    return { wordIds: [], verbalPrompts: [], mathsPrompts: [] };
+    return { wordIds: [], compTitles: [], verbalPrompts: [], mathsPrompts: [] };
   }
   try {
     const raw = window.localStorage.getItem(MOCK_HISTORY_KEY);
-    if (!raw) return { wordIds: [], verbalPrompts: [], mathsPrompts: [] };
+    if (!raw) {
+      return { wordIds: [], compTitles: [], verbalPrompts: [], mathsPrompts: [] };
+    }
     const parsed = JSON.parse(raw);
     return {
       wordIds: Array.isArray(parsed.wordIds) ? parsed.wordIds : [],
+      compTitles: Array.isArray(parsed.compTitles) ? parsed.compTitles : [],
       verbalPrompts: Array.isArray(parsed.verbalPrompts)
         ? parsed.verbalPrompts
         : [],
@@ -152,7 +236,7 @@ function readMockHistory(): MockHistory {
         : [],
     };
   } catch {
-    return { wordIds: [], verbalPrompts: [], mathsPrompts: [] };
+    return { wordIds: [], compTitles: [], verbalPrompts: [], mathsPrompts: [] };
   }
 }
 
@@ -163,6 +247,7 @@ function saveMockHistory(next: MockHistory) {
       MOCK_HISTORY_KEY,
       JSON.stringify({
         wordIds: Array.from(new Set(next.wordIds)).slice(-MAX_MOCK_HISTORY),
+        compTitles: Array.from(new Set(next.compTitles)).slice(-MAX_MOCK_HISTORY),
         verbalPrompts: Array.from(new Set(next.verbalPrompts)).slice(
           -MAX_MOCK_HISTORY
         ),
@@ -207,6 +292,9 @@ export default function MockTestPage() {
     const perSection = (questionCount / 3) as 10 | 15 | 20;
     const vocabCount = Math.ceil(perSection / 2);
     const fillCount = Math.floor(perSection / 2);
+    const miniCompCount = MINI_COMP_COUNTS[questionCount];
+    const selectedGenre =
+      COMP_GENRES[Math.floor(Math.random() * COMP_GENRES.length)];
 
     try {
       // 1. Load DB words, active maths topics & active verbal topics in parallel
@@ -304,8 +392,18 @@ export default function MockTestPage() {
         }),
       ];
 
-      // 2. Generate Verbal & Maths papers on the fly using existing API routes
-      const [verbalRes, mathsRes] = await Promise.all([
+      // 2. Generate Mini Comprehension, Verbal & Maths papers on the fly in parallel
+      const [compRes, verbalRes, mathsRes] = await Promise.all([
+        fetch("/api/generate-comprehension", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            mode: "mini",
+            genre: selectedGenre,
+            questionCount: miniCompCount,
+            avoidPassages: history.compTitles,
+          }),
+        }),
         fetch("/api/generate-verbal", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -326,9 +424,15 @@ export default function MockTestPage() {
         }),
       ]);
 
+      const compJson = await compRes.json();
       const verbalJson = await verbalRes.json();
       const mathsJson = await mathsRes.json();
 
+      if (!compRes.ok || !compJson.item) {
+        throw new Error(
+          compJson.error || "Failed to generate mini comprehension section."
+        );
+      }
       if (!verbalRes.ok) {
         throw new Error(verbalJson.error || "Failed to generate verbal section.");
       }
@@ -336,11 +440,38 @@ export default function MockTestPage() {
         throw new Error(mathsJson.error || "Failed to generate maths section.");
       }
 
+      const rawComp = compJson.item as Partial<MiniComprehension>;
+      const compItem: MiniComprehension = {
+        title: rawComp.title || "Reading Passage",
+        genre: rawComp.genre || selectedGenre,
+        author_or_source: rawComp.author_or_source || "11+ Practice Passage",
+        passage: rawComp.passage || "",
+        glossary: Array.isArray(rawComp.glossary) ? rawComp.glossary : [],
+        questions: Array.isArray(rawComp.questions) ? rawComp.questions : [],
+        total_marks:
+          typeof rawComp.total_marks === "number"
+            ? rawComp.total_marks
+            : Array.isArray(rawComp.questions)
+            ? rawComp.questions.length
+            : 0,
+      };
+      const verbalQuestions = (verbalJson.paper?.questions ||
+        []) as VerbalQuestion[];
+      const mathsQuestions = (mathsJson.paper?.questions ||
+        []) as MathsQuestion[];
+
+      const actualTotal =
+        englishItems.length +
+        compItem.questions.length +
+        verbalQuestions.length +
+        mathsQuestions.length;
+
       setPaper({
-        total: questionCount,
+        total: actualTotal,
         english: englishItems,
-        verbal: (verbalJson.paper?.questions || []) as VerbalQuestion[],
-        maths: (mathsJson.paper?.questions || []) as MathsQuestion[],
+        comprehension: compItem,
+        verbal: verbalQuestions,
+        maths: mathsQuestions,
       });
 
       saveMockHistory({
@@ -349,17 +480,16 @@ export default function MockTestPage() {
           ...vocabSlice.map((w) => w.id),
           ...fillSlice.map((w) => w.id),
         ],
+        compTitles: compItem.title
+          ? [...history.compTitles, compItem.title]
+          : history.compTitles,
         verbalPrompts: [
           ...history.verbalPrompts,
-          ...((verbalJson.paper?.questions || []) as VerbalQuestion[]).map(
-            (q) => q.prompt
-          ),
+          ...verbalQuestions.map((q) => q.prompt),
         ],
         mathsPrompts: [
           ...history.mathsPrompts,
-          ...((mathsJson.paper?.questions || []) as MathsQuestion[]).map(
-            (q) => q.prompt
-          ),
+          ...mathsQuestions.map((q) => q.prompt),
         ],
       });
     } catch (err: unknown) {
@@ -423,6 +553,8 @@ export default function MockTestPage() {
   }
 
   const sectionSize = questionCount / 3;
+  const selectedCompCount = MINI_COMP_COUNTS[questionCount];
+  const expectedTotal = questionCount + selectedCompCount;
 
   return (
     <main className="mx-auto max-w-4xl p-4 sm:p-8">
@@ -463,6 +595,8 @@ export default function MockTestPage() {
           <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-3">
             {([30, 45, 60] as const).map((cnt) => {
               const each = cnt / 3;
+              const compCnt = MINI_COMP_COUNTS[cnt];
+              const totalWithComp = cnt + compCnt;
               const selected = questionCount === cnt;
               return (
                 <button
@@ -476,17 +610,18 @@ export default function MockTestPage() {
                   }`}
                 >
                   <p className="text-xl font-black text-slate-900">
-                    {cnt} Questions
+                    {totalWithComp} Questions
                   </p>
                   <p className="mt-0.5 text-xs font-semibold text-slate-500">
                     {cnt === 30
-                      ? "Beginner • ~30 mins"
+                      ? "Beginner • ~35 mins"
                       : cnt === 45
-                      ? "Intermediate • ~40 mins"
-                      : "Exam-ready • ~50 mins"}
+                      ? "Intermediate • ~45 mins"
+                      : "Exam-ready • ~55 mins"}
                   </p>
                   <p className="mt-2 text-xs font-bold text-indigo-700">
-                    {each} English · {each} Verbal · {each} Maths
+                    {each} English · {compCnt} Mini Comp · {each} Verbal ·{" "}
+                    {each} Maths
                   </p>
                 </button>
               );
@@ -500,8 +635,8 @@ export default function MockTestPage() {
             className="mt-6 w-full rounded-2xl bg-indigo-600 py-4 text-base font-extrabold text-white shadow-md transition hover:bg-indigo-700 disabled:opacity-50"
           >
             {generating
-              ? `✨ Building ${questionCount}-Question Mock Paper...`
-              : `📝 Create ${questionCount}-Question Mock Paper (${sectionSize} Each)`}
+              ? `✨ Building ${expectedTotal}-Question Mock Paper...`
+              : `📝 Create ${expectedTotal}-Question Mock Paper (${sectionSize} Each + ${selectedCompCount} Mini Comp)`}
           </button>
         </div>
       ) : (
@@ -538,16 +673,17 @@ export default function MockTestPage() {
             </div>
           </div>
 
-          {/* SECTION 1: ENGLISH (DB) */}
+          {/* SECTION A: ENGLISH VOCAB & SPELLING (DB) */}
           <section className="rounded-3xl border border-slate-200 bg-white p-5 shadow-sm sm:p-7">
             <h3 className="mb-4 text-lg font-extrabold text-indigo-800">
-              Section A: English ({paper.english.length} Questions)
+              Section A: English — Vocabulary &amp; Spelling (
+              {paper.english.length} Questions)
             </h3>
             <div className="space-y-4">
               {paper.english.map((q, idx) => (
                 <div
                   key={q.id}
-                  className="border-b border-slate-100 pb-4 last:border-0 last:pb-0"
+                  className="break-inside-avoid border-b border-slate-100 pb-4 last:border-0 last:pb-0"
                 >
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="rounded-md bg-indigo-100 px-2 py-0.5 text-xs font-extrabold text-indigo-800">
@@ -579,18 +715,152 @@ export default function MockTestPage() {
             </div>
           </section>
 
-          {/* SECTION 2: VERBAL REASONING */}
+          {/* SECTION B: MINI COMPREHENSION */}
           <section className="rounded-3xl border border-slate-200 bg-white p-5 shadow-sm sm:p-7">
-            <h3 className="mb-4 text-lg font-extrabold text-indigo-800">
-              Section B: Verbal Reasoning ({paper.verbal.length} Questions)
-            </h3>
-            <div className="space-y-5">
-              {paper.verbal.map((q, idx) => {
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-lg font-extrabold text-indigo-800">
+                Section B: English — Mini Comprehension (
+                {paper.comprehension.questions.length} Questions)
+              </h3>
+              <span className="rounded-full bg-indigo-50 px-2.5 py-0.5 text-xs font-bold capitalize text-indigo-700">
+                {paper.comprehension.genre}
+              </span>
+            </div>
+
+            {/* Passage Card */}
+            <div className="mb-6 rounded-2xl border border-slate-200 bg-slate-50/80 p-4 sm:p-6">
+              <div className="mb-3 border-b border-slate-200 pb-2.5">
+                <h4 className="text-base font-extrabold text-slate-900">
+                  {paper.comprehension.title}
+                </h4>
+                {paper.comprehension.author_or_source && (
+                  <p className="mt-0.5 text-xs font-medium text-slate-500">
+                    {paper.comprehension.author_or_source}
+                  </p>
+                )}
+              </div>
+
+              <div>{renderPassageBlocks(paper.comprehension.passage)}</div>
+
+              {paper.comprehension.glossary.length > 0 && (
+                <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50/70 px-3.5 py-2.5">
+                  <p className="text-[11px] font-extrabold uppercase tracking-wider text-amber-800">
+                    Glossary
+                  </p>
+                  <ul className="mt-1 space-y-0.5 text-xs text-amber-950">
+                    {paper.comprehension.glossary.map((g, gIdx) => (
+                      <li key={`gl-${gIdx}`}>
+                        <strong>{g.term}:</strong> {g.definition}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+            </div>
+
+            {/* Mini Comprehension Questions */}
+            <div className="space-y-4">
+              {paper.comprehension.questions.map((q, idx) => {
                 const qNum = paper.english.length + idx + 1;
                 return (
                   <div
+                    key={q.id || `comp_${idx}`}
+                    className="break-inside-avoid border-b border-slate-100 pb-4 last:border-0 last:pb-0"
+                  >
+                    <div className="flex flex-wrap items-start gap-2">
+                      <span className="mt-0.5 rounded-md bg-indigo-100 px-2 py-0.5 text-xs font-extrabold text-indigo-800">
+                        Q{qNum}
+                      </span>
+                      <p className="flex-1 text-sm font-bold text-slate-900">
+                        {q.prompt}
+                      </p>
+                      <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-bold text-slate-600">
+                        {q.marks || 1} {(q.marks || 1) === 1 ? "mark" : "marks"}
+                      </span>
+                    </div>
+
+                    {q.type === "mcq" && q.options?.length > 0 && (
+                      <div className="mt-2 flex flex-wrap gap-2">
+                        {q.options.map((opt, optIdx) => (
+                          <span
+                            key={`opt-${optIdx}`}
+                            className="rounded-lg bg-slate-50 px-2.5 py-1 text-xs font-semibold text-slate-800"
+                          >
+                            <strong>{String.fromCharCode(65 + optIdx)})</strong>{" "}
+                            {opt}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+
+                    {q.type === "true_false" && q.statements?.length > 0 && (
+                      <ul className="mt-2 space-y-1.5 rounded-xl bg-slate-50 p-3 text-xs font-medium text-slate-800">
+                        {q.statements.map((st, sIdx) => (
+                          <li
+                            key={`st-${sIdx}`}
+                            className="flex items-start justify-between gap-3"
+                          >
+                            <span>
+                              {sIdx + 1}. {st.text}
+                            </span>
+                            <span className="shrink-0 font-bold text-slate-400">
+                              True / False
+                            </span>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+
+                    {answersRevealed && (
+                      <div className="mt-2.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs text-emerald-950">
+                        {q.type === "mcq" ? (
+                          <p className="font-bold">
+                            Answer: {formatMcqAnswer(q)}
+                          </p>
+                        ) : q.type === "true_false" &&
+                          q.statements?.length > 0 ? (
+                          <div className="font-bold">
+                            <p>Answers:</p>
+                            <ul className="mt-1 space-y-0.5 font-semibold">
+                              {q.statements.map((st, sIdx) => (
+                                <li key={`ans-st-${sIdx}`}>
+                                  {sIdx + 1}. {st.answer ? "True" : "False"}
+                                </li>
+                              ))}
+                            </ul>
+                          </div>
+                        ) : q.acceptable_answers?.length > 0 ? (
+                          <p className="font-bold">
+                            Accepted: {q.acceptable_answers.join(" / ")}
+                          </p>
+                        ) : null}
+                        {q.model_answer && (
+                          <p className="mt-1 text-[11px]">{q.model_answer}</p>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+
+          {/* SECTION C: VERBAL REASONING */}
+          <section className="rounded-3xl border border-slate-200 bg-white p-5 shadow-sm sm:p-7">
+            <h3 className="mb-4 text-lg font-extrabold text-indigo-800">
+              Section C: Verbal Reasoning ({paper.verbal.length} Questions)
+            </h3>
+            <div className="space-y-5">
+              {paper.verbal.map((q, idx) => {
+                const qNum =
+                  paper.english.length +
+                  paper.comprehension.questions.length +
+                  idx +
+                  1;
+                return (
+                  <div
                     key={q.id}
-                    className="border-b border-slate-100 pb-4 last:border-0 last:pb-0"
+                    className="break-inside-avoid border-b border-slate-100 pb-4 last:border-0 last:pb-0"
                   >
                     <div className="mb-1 flex items-center gap-2">
                       <span className="rounded-md bg-indigo-100 px-2 py-0.5 text-xs font-extrabold text-indigo-800">
@@ -648,18 +918,23 @@ export default function MockTestPage() {
             </div>
           </section>
 
-          {/* SECTION 3: MATHS */}
+          {/* SECTION D: MATHS */}
           <section className="rounded-3xl border border-slate-200 bg-white p-5 shadow-sm sm:p-7">
             <h3 className="mb-4 text-lg font-extrabold text-indigo-800">
-              Section C: Mathematics ({paper.maths.length} Questions)
+              Section D: Mathematics ({paper.maths.length} Questions)
             </h3>
             <div className="space-y-4">
               {paper.maths.map((q, idx) => {
-                const qNum = paper.english.length + paper.verbal.length + idx + 1;
+                const qNum =
+                  paper.english.length +
+                  paper.comprehension.questions.length +
+                  paper.verbal.length +
+                  idx +
+                  1;
                 return (
                   <div
                     key={q.id}
-                    className="border-b border-slate-100 pb-4 last:border-0 last:pb-0"
+                    className="break-inside-avoid border-b border-slate-100 pb-4 last:border-0 last:pb-0"
                   >
                     <div className="mb-1 flex items-center gap-2">
                       <span className="rounded-md bg-indigo-100 px-2 py-0.5 text-xs font-extrabold text-indigo-800">
